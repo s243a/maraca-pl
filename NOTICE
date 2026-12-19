@@ -1,0 +1,17 @@
+maraca-pl
+Copyright 2026 the maraca-pl authors
+
+This product includes a port of the grammar specification of Rattle
+(https://github.com/anthropics/rattle), Copyright 2026 Anthropic PBC, licensed
+under the Apache License, Version 2.0.
+
+- prolog/maraca_syntax.pl is a rewrite in SWI-Prolog, as a DCG, of the
+  grammar and lexical rules in rattle/compiler/syntax/specs/ at commit
+  3237c1496bb7566637d2bacf51c67d8c984d4e56. Its header lists the spec files
+  it follows and what it leaves out; each section names its spec file.
+- tests/fixtures/accept/rattle/ and tests/fixtures/reject/rattle/ hold
+  unchanged copies of files from that commit, each with its own header.
+- The cases in tests/test_maraca.pl marked as such come from
+  rattle/compiler/syntax/tests/src/ at that commit.
+
+maraca-pl is not affiliated with or endorsed by Anthropic.
