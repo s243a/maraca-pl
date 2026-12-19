@@ -1,9 +1,10 @@
 # maraca-pl
 
 A syntax checker for [Rattle](https://github.com/anthropics/rattle) source
-files (`.rt`), written in SWI-Prolog. It answers one question: would Rattle's
-parser accept this file? It needs only `swipl`, takes well under a second per
-file, and builds no tree.
+files (`.rt`), written in SWI-Prolog. It checks a file's syntax before macro
+expansion, as Rattle's parser reads it. It needs only `swipl`, takes well under
+a second per file, and builds no tree. It doesn't say whether Rattle accepts
+the whole file: AnTT text, names, types and proofs are checked later.
 
 (A maraca is a rattle. The name keeps this project apart from Rattle itself.)
 
@@ -38,8 +39,8 @@ right and never backtracks, so it maps closely onto a Prolog DCG. maraca-pl
 follows it rule by rule and is tested against all 8,002 `.rt` files in
 Rattle's repository: it accepts every source file and refuses only Rattle's
 own tests of syntax errors, mostly at the line and column that Rattle reports.
-One such test, which Rattle refuses for a reason not yet traced, is accepted
-(see `tests/corpus_refusals.txt`).
+One such test is accepted, because Rattle refuses it in a later pass (see
+`tests/corpus_refusals.txt`).
 
 ## Usage
 
@@ -78,9 +79,11 @@ What it leaves out:
   `ghost { .. };`, maraca-pl finds where the text ends, by Rattle's rules
   (`AnttText.antt`), and stops there, as Rattle's parser does. The text itself
   is AnTT, which has its own grammar.
-- **Macro expansion.** A macro call's brackets are skipped, as Rattle skips
-  them before expansion. A syntax error that shows only after expansion is
-  not found.
+- **Macro expansion and later passes.** A macro call's brackets are skipped,
+  as Rattle skips them before expansion, so an error that shows only after
+  expansion is not found. Nor is an error that a later pass reports with a
+  syntax message, such as an item in a body whose text holds two items
+  (`rattle/compiler/resolve/src/macros/bodies.rt`).
 - **Everything after parsing:** names, types, borrows and proofs.
 - **The Rust dialect** (`.rs` files) is not handled yet.
 

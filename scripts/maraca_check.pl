@@ -1,6 +1,6 @@
 :- encoding(utf8).
 % SPDX-License-Identifier: Apache-2.0
-% Checks the syntax of .rt files: swipl scripts/maraca_check.pl FILE.rt...
+% Checks the pre-expansion syntax of .rt files: swipl scripts/maraca_check.pl FILE.rt...
 % Prints one line per file and exits 1 if any file is refused.
 :- use_module('../prolog/maraca_syntax').
 :- use_module(library(apply)).

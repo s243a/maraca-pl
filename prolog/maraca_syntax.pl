@@ -4,10 +4,10 @@
 % maraca_syntax.pl - a syntax checker for plain Rattle (.rt) source, in SWI-Prolog.
 % It ports Rattle's grammar spec (Copyright 2026 Anthropic PBC, Apache-2.0); see NOTICE.
 %
-% It answers one question: would Rattle's parser accept this file? It needs no
-% Rattle build, so it runs on machines without the RAM that Rattle's compiler
-% build takes. It builds no tree and checks nothing past the syntax: no names,
-% no types, no proofs.
+% It checks a file's syntax before macro expansion, as Rattle's parser reads
+% it. It needs no Rattle build, so it runs on machines without the RAM that
+% Rattle's compiler build takes. It builds no tree and checks nothing past the
+% syntax: no AnTT text, no names, no types, no proofs.
 %
 % It is a port of Rattle's grammar spec, at the commit that grammar_pin/1
 % gives. Each rule names the spec file it follows. Paths are relative to
