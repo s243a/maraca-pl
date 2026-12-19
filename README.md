@@ -172,7 +172,9 @@ The unit tests cover:
   and AnTT terms and files that are read or refused.
 
 All 20,744 `.antt` files in Rattle's `rattle/` folder at the pin are accepted,
-and so is the AnTT in all its `.rt` files.
+and so is the AnTT in its `.rt` files, apart from two cases from the tests of
+Rattle's prover, whose `spec` texts AnTT's grammar doesn't derive and which
+Rattle refuses at an earlier step (see `tests/corpus_refusals.txt`).
 
 CI runs both, the corpus check against a sparse checkout of Rattle at the pin.
 

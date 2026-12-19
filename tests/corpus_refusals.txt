@@ -1,5 +1,15 @@
 # The .rt files in Rattle (at the pinned commit) that maraca-pl refuses.
-# Each is one of Rattle's tests of a syntax error, and Rattle refuses it too.
+# Each is one of Rattle's tests of an error, and Rattle refuses it too. Most
+# test a syntax error.
+#
+# Two test Rattle's prover, and Rattle refuses them before it parses their
+# AnTT, from the text of a `spec`. maraca-pl refuses them at that AnTT, which
+# its grammar (Appendix A) doesn't derive:
+# - proving/.../refused_guarantees.rt, line 788: `let _ = ...`, where `let`
+#   takes a name, a tuple or a record's values but not `_`. Rattle gives
+#   NotOneTripleOfClauses.
+# - proving/.../trait_specs.rt, line 234: `... where limit = 0` inside a term;
+#   only a definition takes a `where` block. Rattle gives MisplacedSpec.
 #
 # One more of those tests, rattle/tests/errors/modules/swallowed_macro.rt, is
 # accepted here. The parser measures the same item text as here (a nested
@@ -15,3 +25,5 @@ rattle/tests/errors/tests/erased_control.rt
 rattle/tests/errors/tests/swallowed.rt
 rattle/tests/errors/tests/unread_text.rt
 rattle/third_party/rust/tests/errors/bodies.rt
+rattle/compiler/proving/statements/tests/cases/refused_guarantees.rt
+rattle/compiler/proving/statements/tests/cases/trait_specs.rt
