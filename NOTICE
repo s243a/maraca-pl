@@ -9,7 +9,11 @@ under the Apache License, Version 2.0.
   grammar and lexical rules in rattle/compiler/syntax/specs/ at commit
   3237c1496bb7566637d2bacf51c67d8c984d4e56. Its header lists the spec files
   it follows and what it leaves out; each section names its spec file.
-- tests/fixtures/accept/rattle/ and tests/fixtures/reject/rattle/ hold
+- prolog/antt_syntax.pl is a rewrite in SWI-Prolog of AnTT's lexical rules,
+  layout rule and concrete grammar, in antt/docs/elaborator/
+  s2-lexing-layout-mixfix.md and appendix-grammar-and-names.md at that commit.
+- tests/fixtures/accept/rattle/, tests/fixtures/reject/rattle/ and
+  tests/fixtures/antt/accept/rattle/ hold
   unchanged copies of files from that commit, each with its own header.
 - The cases in tests/test_maraca.pl marked as such come from
   rattle/compiler/syntax/tests/src/ at that commit.
