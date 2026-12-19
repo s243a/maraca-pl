@@ -1,0 +1,4 @@
+// Inline component: double
+pub fn component_double(input: i64) -> i64 {
+    input * 2
+}

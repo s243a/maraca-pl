@@ -1,0 +1,39 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SWI-Prolog
+        run: sudo apt-get update && sudo apt-get install -y swi-prolog
+      - name: Unit tests
+        run: swipl -g run_tests -t halt tests/test_maraca.pl
+
+  corpus:
+    # Every .rt file in Rattle at the pinned commit. Sources must be accepted;
+    # only Rattle's tests of syntax errors may be refused.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SWI-Prolog
+        run: sudo apt-get update && sudo apt-get install -y swi-prolog
+      - name: Fetch Rattle's sources at the pin
+        run: |
+          pin=$(sed -n "s/^grammar_pin('\(.*\)')\.$/\1/p" prolog/maraca_syntax.pl)
+          git init -q rattle-src
+          cd rattle-src
+          git remote add origin https://github.com/anthropics/rattle
+          git sparse-checkout set rattle
+          GIT_LFS_SKIP_SMUDGE=1 git fetch -q --depth 1 --filter=blob:none origin "$pin"
+          GIT_LFS_SKIP_SMUDGE=1 git checkout -q FETCH_HEAD
+      - name: Check the corpus
+        run: scripts/check_corpus.sh rattle-src

@@ -1,0 +1,153 @@
+# maraca-pl
+
+A syntax checker for [Rattle](https://github.com/anthropics/rattle) source
+files (`.rt`), written in SWI-Prolog. It checks a file's syntax before macro
+expansion, as Rattle's parser reads it. It needs only `swipl`, takes well under
+a second per file, and builds no tree. It doesn't say whether Rattle accepts
+the whole file: AnTT text, names, types and proofs are checked later.
+
+(A maraca is a rattle. The name keeps this project apart from Rattle itself.)
+
+## Why it exists
+
+[UnifyWeaver](https://github.com/s243a/UnifyWeaver) compiles Prolog predicates
+to other languages, and its Rattle target writes plain Rattle: `.rt` files
+with `requires` and `ensures` contracts in AnTT. Checking that output with
+Rattle itself means building Rattle, and Rattle's own README (at the pinned
+commit) sets a high bar for that:
+
+- Using the compiler needs x86-64 Linux with AVX2, 16 GiB of memory and about
+  10 GB of disk.
+- Building the compiler from source takes four to six hours on 12 cores and
+  needs 32 GiB of memory.
+- Running its tests needs 32 GiB of memory and 100 GB of disk.
+- One build step alone, resolving the names in `std`, takes 17 GB however
+  little memory each job is given (`rattle/reference/stage0/README.md`).
+
+Most machines that UnifyWeaver is worked on can't do that, and its CI can't
+either. Yet the most common thing to go wrong in generated code is the
+simplest: a missing `;`, a brace that doesn't close, a contract word used as a
+name, a symbol such as `≡` outside AnTT text. maraca-pl catches those anywhere
+SWI-Prolog runs, so a generator change can be checked on a laptop and in CI.
+Names, types, borrows and proofs still need a Rattle build; maraca-pl is the
+cheap first check, not a replacement.
+
+It is a port, not a guess. Rattle's grammar is written as a spec
+(`rattle/compiler/syntax/specs/Grammar.antt` and the files it uses), and
+Rattle's parser is proved to agree with it. That spec reads its input left to
+right and never backtracks, so it maps closely onto a Prolog DCG. maraca-pl
+follows it rule by rule and is tested against all 8,002 `.rt` files in
+Rattle's repository: it accepts every source file and refuses only Rattle's
+own tests of syntax errors, mostly at the line and column that Rattle reports.
+One such test is accepted, because Rattle refuses it in a later pass (see
+`tests/corpus_refusals.txt`).
+
+## Usage
+
+```sh
+swipl scripts/maraca_check.pl path/to/file.rt ...
+```
+
+It prints `ok` or `REFUSED file: refused(Line, Col)` for each file, and exits
+with 1 if any file is refused. From Prolog:
+
+```prolog
+:- use_module('maraca-pl/prolog/maraca_syntax').
+
+?- rt_check_file('test_sum.rt', R).        % R = ok
+?- rt_check_text("fn f() { a b }", R).     % R = refused(1, 12)
+?- rt_check_body("{ a < b < c }", R).      % R = refused(1, 9)
+```
+
+A result is `ok`, `refused(Line, Col)` for the first place the grammar can't
+go on, or `forbidden_character(Line, Col)` for a character that Rattle bans
+from source files, such as a direction override.
+
+## What it checks
+
+Everything Rattle's grammar checks before macro expansion: items, attributes,
+generics, `where` clauses, types, patterns, expressions with Rattle's
+precedence (including its refusal of chained comparisons), statements,
+contract clauses (`requires`, `ensures`, `ghost`, `spec`, `total_if`, ...),
+`ghost { .. };` imports, function bodies and items inside them, hints such as
+`#[allow(..)]`, raw strings, raw names, nested block comments, and the
+characters a file may not hold.
+
+What it leaves out:
+
+- **What is inside AnTT text.** In `ensures { .. }`, `requires { .. }` and
+  `ghost { .. };`, maraca-pl finds where the text ends, by Rattle's rules
+  (`AnttText.antt`), and stops there, as Rattle's parser does. The text itself
+  is AnTT, which has its own grammar.
+- **Macro expansion and later passes.** A macro call's brackets are skipped,
+  as Rattle skips them before expansion, so an error that shows only after
+  expansion is not found. Nor is an error that a later pass reports with a
+  syntax message, such as an item in a body whose text holds two items
+  (`rattle/compiler/resolve/src/macros/bodies.rt`).
+- **Everything after parsing:** names, types, borrows and proofs.
+- **The Rust dialect** (`.rs` files) is not handled yet.
+
+## How it follows the spec
+
+`grammar_pin/1` in `prolog/maraca_syntax.pl` names the Rattle commit it
+follows. Each section of that file names the spec file it ports:
+
+| Spec file (`rattle/compiler/syntax/specs/`) | What it defines |
+|---|---|
+| `Notation.antt` | The combinators: `until`, `list`, `separator`, `flag`, ... |
+| `Grammar.antt` | `file`, `body`, operands |
+| `Grammar/Items.antt` | Items, attributes, generics, fields, imports |
+| `Grammar/Types.antt` | Types, bounds, generic arguments, paths |
+| `Grammar/Patterns.antt` | Patterns |
+| `Grammar/Expressions.antt` | Expressions, statements, blocks, clauses |
+| `Grammar/Words.antt` | Names, literals, lifetimes, AnTT text, access |
+| `Operators.antt` | Precedence |
+| `Lookahead.antt` | The lookahead tests |
+| `Tokens.antt`, `Input.antt` | Tokens, comments, brace matching |
+| `AnttText.antt`, `ItemText.antt`, `Hints.antt`, `Characters.antt` | Where AnTT text and items in bodies end, hints, banned characters |
+
+Three choices keep the port close to the spec:
+
+1. Every choice is an if-then-else on a lookahead test that reads nothing, so
+   nothing backtracks and a failed branch fails the parse, as in the spec.
+2. Tokens are read off the remaining text when needed, not lexed up front,
+   because the grammar sometimes takes one byte of a token, such as the first
+   `>` of `>>`.
+3. A function's body is skipped to its matching brace and then parsed on its
+   own, and so is an item in a body, as in Rattle.
+
+The branches for tokens that only a macro expansion writes are left out,
+since a source file never holds those tokens, and positions count characters
+where the spec counts bytes.
+
+When Rattle's grammar changes, move the pin, compare the spec files listed
+above at the two commits, and run the corpus check below.
+
+## Tests
+
+```sh
+swipl -g run_tests -t halt tests/test_maraca.pl
+scripts/check_corpus.sh path/to/rattle-checkout     # all of Rattle's .rt files
+```
+
+The unit tests cover:
+
+- What UnifyWeaver's Rattle target emits today (`tests/fixtures/accept/unifyweaver/`),
+  and broken copies of it, each refused at a known place
+  (`tests/fixtures/reject/unifyweaver/`).
+- Some of Rattle's own source files, and its tests of syntax errors, with the
+  positions that Rattle reports.
+- The cases from the tests of Rattle's parser.
+
+CI runs both, the corpus check against a sparse checkout of Rattle at the pin.
+
+## Later
+
+Proofs are out of scope for now. Ideas for later: check the AnTT text in
+contracts with a port of AnTT's grammar, then check that a contract names only
+what is in scope.
+
+## License
+
+Apache License 2.0, the same as Rattle, whose grammar spec this ports. See
+[NOTICE](NOTICE) for what comes from Rattle.

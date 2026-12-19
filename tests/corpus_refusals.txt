@@ -1,0 +1,17 @@
+# The .rt files in Rattle (at the pinned commit) that maraca-pl refuses.
+# Each is one of Rattle's tests of a syntax error, and Rattle refuses it too.
+#
+# One more of those tests, rattle/tests/errors/modules/swallowed_macro.rt, is
+# accepted here. The parser measures the same item text as here (a nested
+# function and the macro_rules! after it, since `spec {` reads as a clause),
+# and that text parses as two items. Rattle refuses it in a later pass: when
+# it collects macros in bodies, it reparses the text and raises UnendedItem if
+# there is more than one item (rattle/compiler/resolve/src/macros/bodies.rt,
+# `add`). maraca-pl checks syntax before that pass, so it accepts the file.
+rattle/tests/errors/bodies.rt
+rattle/tests/errors/modules/contract_words.rt
+rattle/tests/errors/syntax.rt
+rattle/tests/errors/tests/erased_control.rt
+rattle/tests/errors/tests/swallowed.rt
+rattle/tests/errors/tests/unread_text.rt
+rattle/third_party/rust/tests/errors/bodies.rt
