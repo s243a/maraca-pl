@@ -1,10 +1,12 @@
 # maraca-pl
 
 A syntax checker for [Rattle](https://github.com/anthropics/rattle) source
-files (`.rt`), written in SWI-Prolog. It checks a file's syntax before macro
-expansion, as Rattle's parser reads it. It needs only `swipl`, takes well under
-a second per file, and builds no tree. It doesn't say whether Rattle accepts
-the whole file: AnTT text, names, types and proofs are checked later.
+files (`.rt`) and the AnTT text in and beside them, written in SWI-Prolog. It
+checks a file's syntax before macro expansion, as Rattle's parser reads it,
+and then the syntax of the AnTT in its contracts, as AnTT's parser reads it.
+It needs only `swipl`, takes well under a second per file, and builds no tree.
+It doesn't say whether Rattle accepts the whole file: names, types and proofs
+are checked later.
 
 (A maraca is a rattle. The name keeps this project apart from Rattle itself.)
 
@@ -45,7 +47,8 @@ One such test is accepted, because Rattle refuses it in a later pass (see
 ## Usage
 
 ```sh
-swipl scripts/maraca_check.pl path/to/file.rt ...
+swipl scripts/maraca_check.pl path/to/file.rt ...      # Rattle, and the AnTT in it
+swipl scripts/antt_check.pl path/to/file.antt ...      # AnTT files
 ```
 
 It prints `ok` or `REFUSED file: refused(Line, Col)` for each file, and exits
@@ -57,11 +60,20 @@ with 1 if any file is refused. From Prolog:
 ?- rt_check_file('test_sum.rt', R).        % R = ok
 ?- rt_check_text("fn f() { a b }", R).     % R = refused(1, 12)
 ?- rt_check_body("{ a < b < c }", R).      % R = refused(1, 9)
+?- rt_check_file('test_sum.rt', R, [antt(false)]).     % Rattle syntax only
+
+:- use_module('maraca-pl/prolog/antt_syntax').
+
+?- antt_check_file('Lib.antt', R).
+?- antt_check_term("result ≡ foldl (λ total x. total +ℤ x) seed items.now", R).
 ```
 
 A result is `ok`, `refused(Line, Col)` for the first place the grammar can't
 go on, or `forbidden_character(Line, Col)` for a character that Rattle bans
-from source files, such as a direction override.
+from source files, such as a direction override. For AnTT text the result can
+also be `lex_error(Line, Col, What)` or `layout_error(Line, Col, What)`; in a
+`.rt` file those come back as `antt_refused`, `antt_lex_error` and
+`antt_layout_error`, at their place in the `.rt` file.
 
 ## What it checks
 
@@ -73,12 +85,21 @@ contract clauses (`requires`, `ensures`, `ghost`, `spec`, `total_if`, ...),
 `#[allow(..)]`, raw strings, raw names, nested block comments, and the
 characters a file may not hold.
 
+Then the AnTT text: the terms in contract clauses (`requires`, `ensures`,
+`spec`, ...), in ghost fields and items and in `prove!`, and the lines of
+`ghost { .. };` imports, each checked by AnTT's lexical rules, layout rule and
+grammar. `.antt` files, such as a crate's `specs/Lib.antt`, are checked the
+same way.
+
 What it leaves out:
 
-- **What is inside AnTT text.** In `ensures { .. }`, `requires { .. }` and
-  `ghost { .. };`, maraca-pl finds where the text ends, by Rattle's rules
-  (`AnttText.antt`), and stops there, as Rattle's parser does. The text itself
-  is AnTT, which has its own grammar.
+- **AnTT's operators and names.** AnTT reads the operators in a term only
+  after it has resolved names, since their fixities come from what is in
+  scope (s2 §2.4). maraca-pl checks a term's structure up to that step, so
+  `a +ℤ b` is checked as a sequence of three items, not as an application of
+  `◌+ℤ◌`. Nor does it check the conditions that AnTT's Appendix A lists as
+  "what the rules cannot say", or text that brings imported syntax
+  (`syntax ⟦◌⟧`), which a plug-in reads.
 - **Macro expansion and later passes.** A macro call's brackets are skipped,
   as Rattle skips them before expansion, so an error that shows only after
   expansion is not found. Nor is an error that a later pass reports with a
@@ -87,7 +108,7 @@ What it leaves out:
 - **Everything after parsing:** names, types, borrows and proofs.
 - **The Rust dialect** (`.rs` files) is not handled yet.
 
-## How it follows the spec
+## How it follows the specs
 
 `grammar_pin/1` in `prolog/maraca_syntax.pl` names the Rattle commit it
 follows. Each section of that file names the spec file it ports:
@@ -120,14 +141,22 @@ The branches for tokens that only a macro expansion writes are left out,
 since a source file never holds those tokens, and positions count characters
 where the spec counts bytes.
 
-When Rattle's grammar changes, move the pin, compare the spec files listed
-above at the two commits, and run the corpus check below.
+`prolog/antt_syntax.pl` follows AnTT's elaborator specification, in
+`antt/docs/elaborator/` at the same commit: the lexical rules and the layout
+rule of `s2-lexing-layout-mixfix.md` (§2.1 and §2.2), and the concrete grammar
+of `appendix-grammar-and-names.md` (Appendix A). AnTT holds its own parser to
+that grammar with an Earley recognizer, so maraca-pl writes the grammar almost
+rule for rule as a tabled DCG, which accepts what the grammar derives.
+
+When Rattle's grammar or AnTT's changes, move the pin, compare the spec files
+listed above at the two commits, and run the corpus checks below.
 
 ## Tests
 
 ```sh
 swipl -g run_tests -t halt tests/test_maraca.pl
-scripts/check_corpus.sh path/to/rattle-checkout     # all of Rattle's .rt files
+scripts/check_corpus.sh path/to/rattle-checkout       # all of Rattle's .rt files
+scripts/check_antt_corpus.sh path/to/rattle-checkout  # all of Rattle's .antt files
 ```
 
 The unit tests cover:
@@ -138,14 +167,20 @@ The unit tests cover:
 - Some of Rattle's own source files, and its tests of syntax errors, with the
   positions that Rattle reports.
 - The cases from the tests of Rattle's parser.
+- UnifyWeaver's specs file, broken copies of it and of `test_sum.rt`'s
+  contracts, each refused at a known place, some of Rattle's `.antt` files,
+  and AnTT terms and files that are read or refused.
+
+All 20,744 `.antt` files in Rattle's `rattle/` folder at the pin are accepted,
+and so is the AnTT in all its `.rt` files.
 
 CI runs both, the corpus check against a sparse checkout of Rattle at the pin.
 
 ## Later
 
-Proofs are out of scope for now. Ideas for later: check the AnTT text in
-contracts with a port of AnTT's grammar, then check that a contract names only
-what is in scope.
+Proofs are out of scope for now. Ideas for later: check that a contract names
+only what is in scope, which would also let AnTT's operators be resolved; then
+macro expansion, once generated code calls macros.
 
 ## License
 

@@ -53,15 +53,24 @@
 % Grammar.within) are not modelled either. Positions are code points, where
 % the spec counts UTF-8 bytes; the two agree on every test the grammar makes.
 %
+% After the parse, the AnTT text in the file (contract clauses, ghost types and
+% values, prove! and `ghost { .. };` imports) is checked by antt_syntax.pl,
+% unless the option antt(false) is given.
+%
 % Usage:
 %   rt_check_file(+File, -Result)    Result = ok ; refused(Line, Col)
 %   rt_check_text(+Text, -Result)    ; forbidden_character(Line, Col)
-%   rt_check_body(+Text, -Result)    a body such as "{ a + b }"
+%   rt_check_file(+File, -Result, +Options)     ; antt_refused(Line, Col)
+%   rt_check_text(+Text, -Result, +Options)     ; antt_lex_error(Line, Col, What)
+%                                               ; antt_layout_error(Line, Col, What)
+%   rt_check_body(+Text, -Result)    a body such as "{ a + b }", Rattle syntax only
 %   swipl scripts/maraca_check.pl FILE...   (prints, exits 1 on any refusal)
 
 :- module(maraca_syntax, [
     rt_check_file/2,
+    rt_check_file/3,
     rt_check_text/2,
+    rt_check_text/3,
     rt_check_body/2,
     grammar_pin/1
 ]).
@@ -69,6 +78,7 @@
 :- use_module(library(lists)).
 :- use_module(library(readutil)).
 :- use_module(library(apply)).
+:- use_module(antt_syntax).
 
 %% grammar_pin(-Commit): the Rattle commit whose grammar spec this follows.
 grammar_pin('3237c1496bb7566637d2bacf51c67d8c984d4e56').
@@ -77,39 +87,73 @@ grammar_pin('3237c1496bb7566637d2bacf51c67d8c984d4e56').
 %% Entry points
 %% ============================================================
 
-rt_check_file(File, Result) :-
+rt_check_file(File, Result) :- rt_check_file(File, Result, []).
+rt_check_file(File, Result, Options) :-
     read_file_to_codes(File, Codes, [encoding(utf8)]),
-    check_codes(file, Codes, Result).
+    check_codes(file, Codes, Result, Options).
 
-rt_check_text(Text, Result) :-
+rt_check_text(Text, Result) :- rt_check_text(Text, Result, []).
+rt_check_text(Text, Result, Options) :-
     text_to_codes(Text, Codes),
-    check_codes(file, Codes, Result).
+    check_codes(file, Codes, Result, Options).
 
 rt_check_body(Text, Result) :-
     text_to_codes(Text, Codes),
-    check_codes(body, Codes, Result).
+    check_codes(body, Codes, Result, [antt(false)]).
 
 text_to_codes(Text, Codes) :-
     (   is_list(Text) -> Codes = Text ; string_codes(Text, Codes) ).
 
 % Grammar.file: refused if the text has a forbidden character, else all_items.
-check_codes(What, Codes, Result) :-
+% Then, unless the option antt(false) is given, the AnTT text in the file.
+check_codes(What, Codes, Result, Options) :-
     (   forbidden_at(Codes, 0, Off)
     ->  offset_line_col(Codes, Off, L, C),
         Result = forbidden_character(L, C)
     ;   length(Codes, Len),
         nb_setval(maraca_failure, none),
         nb_setval(maraca_slice, slice(0, Len)),
+        nb_setval(maraca_antt, []),
         skip_trivia(Codes, S0),
         (   What == file -> Goal = all_items ; Goal = whole_body ),
         (   phrase(Goal, S0, _)
-        ->  Result = ok
+        ->  (   memberchk(antt(false), Options)
+            ->  Result = ok
+            ;   nb_getval(maraca_antt, Pieces0), reverse(Pieces0, Pieces),
+                check_pieces(Pieces, Codes, Result)
+            )
         ;   nb_getval(maraca_failure, F),
             (   F = at(Off) -> true ; Off = 0 ),
             offset_line_col(Codes, Off, L, C),
             Result = refused(L, C)
         )
     ).
+
+% The first piece of AnTT text that AnTT would refuse, at its place in the file.
+check_pieces([], _, ok).
+check_pieces([piece(Role, Off, Inner)|Ps], Codes, Result) :-
+    (   Role == header -> antt_check_text(Inner, R) ; antt_check_term(Inner, R) ),
+    (   ( R == ok ; R = not_checked(_) )
+    ->  check_pieces(Ps, Codes, Result)
+    ;   R =.. [Kind, PL, PC|What],
+        piece_offset(Inner, PL, PC, D), Abs is Off + D,
+        offset_line_col(Codes, Abs, L, C),
+        atom_concat(antt_, Kind, Kind1),
+        Result =.. [Kind1, L, C|What]
+    ).
+
+% The offset in a piece of the character at line PL, column PC (both from 1).
+piece_offset(Inner, PL, PC, D) :-
+    (   PL =:= 1 -> D is PC - 1
+    ;   nth_line_start(Inner, PL, 1, 0, Start), D is Start + PC - 1
+    ).
+nth_line_start(_, PL, PL, I, I) :- !.
+nth_line_start([C|Cs], PL, L, I, Start) :-
+    I1 is I + 1,
+    (   C =:= 0'\n -> L1 is L + 1, nth_line_start(Cs, PL, L1, I1, Start)
+    ;   nth_line_start(Cs, PL, L, I1, Start)
+    ).
+nth_line_start([], _, _, I, I).
 
 offset_line_col(Codes, Off, Line, Col) :-
     length(Before, Off),
@@ -731,12 +775,21 @@ fn_body(S0, S) :-
     ;   note_failure(S0), fail
     ).
 
-% AnTT text: only where it ends is Rattle's business.
-antt(S0, S) :-
+% AnTT text: Rattle only measures it. Its inside, between the braces, is kept
+% with its offset in the file, for the AnTT check after the parse. Role is
+% term, for a clause, a ghost field's or item's type and value and prove!, or
+% header, for the lines of a `ghost { .. };` import.
+antt(Role, S0, S) :-
     (   t(at_block, S0), antt_len(S0, N)
-    ->  drop(N, S0, R), skip_trivia(R, S)
+    ->  N1 is N - 2, S0 = [_|In], length(Inner, N1), append(Inner, _, In),
+        current_offset(S0, Off0), Off is Off0 + 1,
+        nb_getval(maraca_antt, Pieces), nb_setval(maraca_antt, [piece(Role, Off, Inner)|Pieces]),
+        drop(N, S0, R), skip_trivia(R, S)
     ;   note_failure(S0), fail
     ).
+
+current_offset(S, Off) :-
+    nb_getval(maraca_slice, slice(Base, Len)), length(S, N), Off is Base + Len - N.
 
 identifier --> token(at(id)).
 value_name --> ( test(next('_')) -> any_token ; identifier ).
@@ -826,7 +879,7 @@ pin --> ( test(at_pin) -> any_token ; [] ).
 
 named_field -->
     attributes, visibility,
-    (   test(next(ghost)) -> any_token, identifier, expect(':'), antt
+    (   test(next(ghost)) -> any_token, identifier, expect(':'), antt(term)
     ;   pin, identifier, expect(':'), type
     ).
 
@@ -875,7 +928,7 @@ struct -->
     ;   predicates, ( test(next('{')) -> fields ; fields, expect(';') )
     ).
 
-maybe_antt(Sp) --> ( test(next(Sp)) -> any_token, antt ; [] ).
+maybe_antt(Sp) --> ( test(next(Sp)) -> any_token, antt(term) ; [] ).
 
 item_group --> ( test(next('{')) -> group ; group, expect(';') ).
 
@@ -884,7 +937,7 @@ function -->
     optional('->', type), predicates, clauses,
     ( test(next(';')) -> any_token ; fn_body ).
 
-ghost_use --> expect(ghost), antt, expect(';').
+ghost_use --> expect(ghost), antt(header), expect(';').
 
 declaration -->
     (   test(next(fn)) -> any_token, function
@@ -1132,7 +1185,7 @@ ended_by(E) --> ( test(at_block_like) -> block_like, after_block(E) ; expr, at_e
 
 macro_call --> path(false), expect('!'), group.
 
-prove --> any_token, any_token, antt.
+prove --> any_token, any_token, antt(term).
 
 statement -->
     (   test(next(let))
@@ -1202,9 +1255,9 @@ path_expr(St) -->
     ).
 
 contract_clause -->
-    (   test(next(ghost)) -> any_token, identifier, expect(':'), antt
-    ;   test(next(for)) -> any_token, token(at(quoted)), antt
-    ;   any_token, opt_flag('*'), maybe_token(at(id)), antt
+    (   test(next(ghost)) -> any_token, identifier, expect(':'), antt(term)
+    ;   test(next(for)) -> any_token, token(at(quoted)), antt(term)
+    ;   any_token, opt_flag('*'), maybe_token(at(id)), antt(term)
     ).
 
 clauses --> while(at_clause, contract_clause).

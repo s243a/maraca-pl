@@ -11,6 +11,7 @@
 % is used here only for whether it parses.
 
 :- use_module('../prolog/maraca_syntax').
+:- use_module('../prolog/antt_syntax').
 :- use_module(library(plunit)).
 :- use_module(library(filesex)).
 
@@ -254,12 +255,14 @@ test(refused_body, [forall(rattle_bad_body(B, Where))]) :-
     assertion(R \== ok),
     assertion(R = Where).
 
+% These cases test where Rattle's parser ends AnTT text, not the text itself,
+% which need not be good AnTT, so the AnTT check is off for them.
 test(file, [forall(rattle_file(F))]) :-
-    rt_check_text(F, R),
+    rt_check_text(F, R, [antt(false)]),
     assertion(R == ok).
 
 test(refused_file, [forall(rattle_bad_file(F))]) :-
-    rt_check_text(F, R),
+    rt_check_text(F, R, [antt(false)]),
     assertion(R \== ok).
 
 test(pin) :-
@@ -267,3 +270,86 @@ test(pin) :-
     assertion(atom_length(P, 40)).
 
 :- end_tests(rattle_parser_cases).
+
+%% ------------------------------------------------------------
+%% AnTT: the contracts, ghost imports and specs file
+%% ------------------------------------------------------------
+
+antt_fixtures(Sub, Files) :-
+    fixture_dir(Sub, Dir),
+    findall(F, directory_member(Dir, F, [extensions([antt]), recursive(true)]), Files0),
+    msort(Files0, Files).
+
+% Where each broken copy of UnifyWeaver's output is refused. Line 1 is the
+% note on what was broken.
+antt_where('specs_unclosed_paren.antt', layout_error(13, 21, _)).
+antt_where('specs_tab.antt', lex_error(12, 23, _)).
+antt_where('specs_no_colon.antt', refused(11, 21)).
+antt_where('specs_bad_indent.antt', refused(12, 25)).
+antt_where('ensures_tight_binder.rt', antt_refused(11, 39)).
+antt_where('ensures_unclosed_paren.rt', antt_layout_error(11, 30, _)).
+antt_where('ensures_reserved_binder.rt', antt_refused(11, 39)).
+antt_where('ghost_use_without_use.rt', antt_refused(6, 23)).
+
+% Terms and files that AnTT reads, and some that it refuses.
+antt_term("result ≡ foldl (λ total x. total +ℤ x) seed items.now").
+antt_term("specs.PrefixSumsFit seed items.now").
+antt_term("(x : A) → B x").
+antt_term("{A : Type ℓ} → A → A").
+antt_term("coe 0 1 (i. A) a").
+antt_term("record { a = 1 ; b = 2 }").
+antt_term("elim n [ zero ↦ a | suc m ↦ b m ]").
+antt_term("let y = x in y").
+antt_term("do v ← f x ; claim v").
+antt_term("b'a' + 0x1f + 1_000").
+antt_term("¬ specs.int.Fits 64 (a + b)").
+antt_bad_term("(λ x. x", layout_error(1, 1, _)).
+antt_bad_term("λ x.t", refused(1, 3)).
+antt_bad_term("f (a , )", refused(1, 8)).
+antt_bad_term("a = b", refused(1, 3)).
+antt_bad_term("\"abc", lex_error(1, 1, _)).
+antt_bad_term("0x", lex_error(1, 1, _)).
+antt_bad_term("a @ b", lex_error(1, 3, _)).
+
+antt_file("from M use a, b\nf : A\nf = x").
+antt_file("f = x\n  where\n    g = y").
+antt_file("data X : Type 0 where\n  a b : X").
+antt_file("f = do\n  a\n  b").
+antt_file("from Rattle.simplify.specs.Lemmas S ready\n    owing use E', L").
+antt_bad_file("data X : Type 0 where\n  a : X\n b : X", layout_error(3, 2, _)).
+antt_bad_file("f = x\n  where", refused(2, 3)).
+antt_bad_file("f x =", refused(1, 5)).
+
+:- begin_tests(antt).
+
+test(accepted, [forall((antt_fixtures('antt/accept', Fs), member(F, Fs)))]) :-
+    antt_check_file(F, R),
+    assertion(R == ok).
+
+test(refused, [forall(antt_where(Name, Expected))]) :-
+    fixture_dir('antt/reject/unifyweaver', Dir),
+    atomic_list_concat([Dir, '/', Name], F),
+    (   file_name_extension(_, antt, Name) -> antt_check_file(F, R) ; rt_check_file(F, R) ),
+    assertion(R = Expected).
+
+test(rattle_file_skips_antt, [forall((fixtures('accept/unifyweaver', Fs), member(F, Fs)))]) :-
+    rt_check_file(F, R, [antt(false)]),
+    assertion(R == ok).
+
+test(term, [forall(antt_term(T))]) :-
+    antt_check_term(T, R),
+    assertion(R == ok).
+
+test(refused_term, [forall(antt_bad_term(T, Where))]) :-
+    antt_check_term(T, R),
+    assertion(R = Where).
+
+test(file, [forall(antt_file(T))]) :-
+    antt_check_text(T, R),
+    assertion(R == ok).
+
+test(refused_file, [forall(antt_bad_file(T, Where))]) :-
+    antt_check_text(T, R),
+    assertion(R = Where).
+
+:- end_tests(antt).
