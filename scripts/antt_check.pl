@@ -1,7 +1,9 @@
 :- encoding(utf8).
 % SPDX-License-Identifier: Apache-2.0
 % Checks the syntax of .antt files: swipl scripts/antt_check.pl FILE.antt...
-% Prints one line per file and exits 1 if any file is refused.
+% Prints one line per file: ok, SKIPPED (imported syntax, not checked) or
+% REFUSED. Exits 1 if any file is refused.
+:- set_prolog_flag(table_space, 4_000_000_000).   % for very large files
 :- use_module('../prolog/antt_syntax').
 :- use_module(library(apply)).
 :- initialization(main, main).

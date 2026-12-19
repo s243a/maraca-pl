@@ -63,6 +63,10 @@
 %   rt_check_file(+File, -Result, +Options)     ; antt_refused(Line, Col)
 %   rt_check_text(+Text, -Result, +Options)     ; antt_lex_error(Line, Col, What)
 %                                               ; antt_layout_error(Line, Col, What)
+%                                               ; antt_not_checked(Line, Col, Why)
+%   antt_not_checked: nothing was refused, but the AnTT text that starts at
+%   Line:Col was not checked (it brings imported syntax), so the file is not
+%   fully checked.
 %   rt_check_body(+Text, -Result)    a body such as "{ a + b }", Rattle syntax only
 %   swipl scripts/maraca_check.pl FILE...   (prints, exits 1 on any refusal)
 
@@ -129,12 +133,22 @@ check_codes(What, Codes, Result, Options) :-
         )
     ).
 
-% The first piece of AnTT text that AnTT would refuse, at its place in the file.
-check_pieces([], _, ok).
-check_pieces([piece(Role, Off, Inner)|Ps], Codes, Result) :-
+% The first piece of AnTT text that AnTT would refuse, at its place in the file;
+% else the first piece that could not be checked; else ok.
+check_pieces(Pieces, Codes, Result) :- check_pieces(Pieces, Codes, none, Result).
+
+check_pieces([], Codes, Unchecked, Result) :-
+    (   Unchecked = unchecked(Off, Why)
+    ->  offset_line_col(Codes, Off, L, C), Result = antt_not_checked(L, C, Why)
+    ;   Result = ok
+    ).
+check_pieces([piece(Role, Off, Inner)|Ps], Codes, U0, Result) :-
     (   Role == header -> antt_check_text(Inner, R) ; antt_check_term(Inner, R) ),
-    (   ( R == ok ; R = not_checked(_) )
-    ->  check_pieces(Ps, Codes, Result)
+    (   R == ok
+    ->  check_pieces(Ps, Codes, U0, Result)
+    ;   R = not_checked(Why)
+    ->  ( U0 == none -> U = unchecked(Off, Why) ; U = U0 ),
+        check_pieces(Ps, Codes, U, Result)
     ;   R =.. [Kind, PL, PC|What],
         piece_offset(Inner, PL, PC, D), Abs is Off + D,
         offset_line_col(Codes, Abs, L, C),

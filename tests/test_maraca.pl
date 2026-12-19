@@ -14,6 +14,7 @@
 :- use_module('../prolog/antt_syntax').
 :- use_module(library(plunit)).
 :- use_module(library(filesex)).
+:- use_module(library(process)).
 
 fixture_dir(Sub, Dir) :-
     source_file(fixture_dir(_, _), Here),
@@ -351,5 +352,56 @@ test(file, [forall(antt_file(T))]) :-
 test(refused_file, [forall(antt_bad_file(T, Where))]) :-
     antt_check_text(T, R),
     assertion(R = Where).
+
+% A file whose AnTT brings imported syntax is not fully checked, and says so.
+test(imported_syntax_in_rt) :-
+    atomic_list_concat([
+        "ghost { from std.Notation use syntax ⟦◌⟧ };\n\n",
+        "pub fn f() -> u8\n    ensures { result ≡ 0 }\n{\n    0\n}\n"], Text),
+    rt_check_text(Text, R),
+    assertion(R == antt_not_checked(1, 8, imported_syntax)).
+
+% A refusal still wins over text that was not checked.
+test(refusal_before_unchecked) :-
+    atomic_list_concat([
+        "ghost { from std.Notation use syntax ⟦◌⟧ };\n\n",
+        "pub fn f() -> u8\n    ensures { result = 0 }\n{\n    0\n}\n"], Text),
+    rt_check_text(Text, R),
+    assertion(R = antt_refused(4, 22)).
+
+% The library changes no flag and clears only its own tables.
+:- table other_tabled/1.
+other_tabled(X) :- member(X, [1, 2, 3]).
+
+test(leaves_host_alone) :-
+    current_prolog_flag(table_space, Space0),
+    forall(other_tabled(_), true),
+    antt_check_term("result ≡ foldl (λ total x. total +ℤ x) seed items.now", R),
+    assertion(R == ok),
+    current_prolog_flag(table_space, Space),
+    assertion(Space == Space0),
+    assertion(current_table(plunit_antt:other_tabled(_), _)).
+
+% The corpus scripts catch a file with no result, as from a crashed batch.
+test(corpus_compare_catches_missing) :-
+    tmp_file_stream(text, Inputs, S1), format(S1, "a.rt~nb.rt~nc.rt~n", []), close(S1),
+    tmp_file_stream(text, Out, S2), format(S2, "ok      a.rt~nok      c.rt~n", []), close(S2),
+    tmp_file_stream(text, None, S3), close(S3),
+    compare_script(Script),
+    process_create(path(bash), [Script, Inputs, Out, None, 'PARTIAL'],
+                   [stdout(null), process(Pid)]),
+    process_wait(Pid, exit(Code)),
+    assertion(Code =\= 0),
+    tmp_file_stream(text, Out2, S4),
+    format(S4, "ok      a.rt~nPARTIAL b.rt: x~nok      c.rt~n", []), close(S4),
+    process_create(path(bash), [Script, Inputs, Out2, None, 'PARTIAL'],
+                   [stdout(null), process(Pid2)]),
+    process_wait(Pid2, exit(Code2)),
+    assertion(Code2 =:= 0).
+
+compare_script(Script) :-
+    source_file(compare_script(_), Here),
+    file_directory_name(Here, Tests), file_directory_name(Tests, Root),
+    directory_file_path(Root, 'scripts/compare_results.sh', Script).
 
 :- end_tests(antt).

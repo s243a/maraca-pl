@@ -73,7 +73,15 @@ go on, or `forbidden_character(Line, Col)` for a character that Rattle bans
 from source files, such as a direction override. For AnTT text the result can
 also be `lex_error(Line, Col, What)` or `layout_error(Line, Col, What)`; in a
 `.rt` file those come back as `antt_refused`, `antt_lex_error` and
-`antt_layout_error`, at their place in the `.rt` file.
+`antt_layout_error`, at their place in the `.rt` file. When nothing is
+refused but some AnTT text brings imported syntax (`syntax ⟦◌⟧`), which
+maraca-pl doesn't read, a `.rt` file gives `antt_not_checked(Line, Col, Why)`
+and a `.antt` file `not_checked(Why)`: such a file is not fully checked.
+
+The AnTT parse is tabled. The library clears only its own tables and sets no
+Prolog flags. A file of several megabytes may need more than SWI-Prolog's
+default `table_space`; the scripts raise it to 4 GB, and a host program can do
+the same with `set_prolog_flag(table_space, Bytes)`.
 
 ## What it checks
 
@@ -176,7 +184,10 @@ and so is the AnTT in its `.rt` files, apart from two cases from the tests of
 Rattle's prover, whose `spec` texts AnTT's grammar doesn't derive and which
 Rattle refuses at an earlier step (see `tests/corpus_refusals.txt`).
 
-CI runs both, the corpus check against a sparse checkout of Rattle at the pin.
+The corpus checks require exactly one result for every file, so a batch that
+crashed fails them, and they count files that were not fully checked apart
+from accepted ones. CI runs the unit tests and both corpus checks, against a
+sparse checkout of Rattle at the pin.
 
 ## Later
 

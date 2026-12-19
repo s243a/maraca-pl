@@ -34,6 +34,11 @@
 % Result = ok ; refused(Line, Col) ; lex_error(Line, Col, What) ; layout_error(Line, Col, What)
 %        ; not_checked(imported_syntax)
 % Line and Col count from 1, Col in characters.
+%
+% The parse is tabled. Only this module's tables are cleared, before and after
+% each check, and the library sets no flags. A very large file (megabytes) may
+% need more than SWI-Prolog's default table_space; the scripts raise it, and a
+% host can do the same with set_prolog_flag(table_space, Bytes).
 
 :- module(antt_syntax, [
     antt_check_file/2,
@@ -435,11 +440,10 @@ close_all([brk(_, _, BL, BC)|_], _, _) :- err(layout_error, BL, BC, 'this bracke
 %% ============================================================
 
 :- dynamic t/4.            % t(Position, Kind, Line, Col)
-:- set_prolog_flag(table_space, 4_000_000_000).
 
 parse(Mode, Toks, Result) :-
     retractall(t(_, _, _, _)),
-    abolish_all_tables,
+    abolish_module_tables(antt_syntax),
     foldl([k(K, L, C), I0, I]>>(assertz(t(I0, K, L, C)), I is I0+1), Toks, 0, End),
     nb_setval(antt_far, 0),
     ( Mode == file -> Goal = file ; Goal = expr ),
@@ -447,7 +451,7 @@ parse(Mode, Toks, Result) :-
     ->  Result = ok
     ;   furthest(End, Pos), where(Pos, End, L, C), C1 is C+1, Result = refused(L, C1)
     ),
-    abolish_all_tables,
+    abolish_module_tables(antt_syntax),
     retractall(t(_, _, _, _)).
 
 % The furthest position that a terminal reached: an estimate of where reading stopped.
