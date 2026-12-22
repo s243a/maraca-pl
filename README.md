@@ -118,6 +118,12 @@ conditions are in UnifyWeaver's
 UnifyWeaver loads these modules from its maraca-pl submodule; nothing here
 loads UnifyWeaver.
 
+The modules use `library(yall)` lambdas and load it. Once yall is loaded,
+SWI-Prolog compiles the lambdas in files loaded after it, and a lambda's
+global variables must then be declared (`{Free}/[X]>>Goal`): in a host
+program that loads maraca-pl first, an undeclared one becomes a fresh
+variable.
+
 ## What it checks
 
 Everything Rattle's grammar checks before macro expansion: items, attributes,
