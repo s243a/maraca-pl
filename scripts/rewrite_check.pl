@@ -41,8 +41,8 @@ args(['--samples', Rt, Specs], true, Rt, Specs) :- !.
 args([Rt, Specs], false, Rt, Specs) :- Rt \== '--samples', Specs \== '--samples'.
 
 run(Samples, RtFile, SpecsFile, Code) :-
-    load_checker(Missing),
-    (   Missing == []
+    load_checker(Problems),
+    (   Problems == []
     ->  read_text(RtFile, Rt), read_text(SpecsFile, Specs),
         syntax(RtFile, Rt, SpecsFile, Specs, SCode),
         (   SCode =:= 0
@@ -51,21 +51,36 @@ run(Samples, RtFile, SpecsFile, Code) :-
             samples(Samples, Report, Rt, Specs, RCode, Code)
         ;   Code = SCode
         )
-    ;   format("setup: missing ~q (is prolog/ complete?)~n", [Missing]),
+    ;   Problems = [missing(Missing)]
+    ->  format("setup: missing ~q (is prolog/ complete?)~n", [Missing]),
+        Code = 1
+    ;   Problems = [load_errors(Reported)],
+        length(Reported, N),
+        format("setup: loading prolog/ reported ~d problem(s); the messages are on stderr~n", [N]),
         Code = 1
     ).
 
-% Loads the checker and says which predicates it needs are not defined. A
-% module that can't be found is reported here, not as text outside the
-% fragment.
-load_checker(Missing) :-
+% Loads the checker and says what went wrong. A module that can't be found,
+% an exception while loading, or an error or warning that loading reports
+% (SWI goes on loading after a syntax error or a failed directive, and can
+% leave some predicates defined) is a setup failure, never a result.
+:- dynamic load_problem/1.
+:- multifile user:message_hook/3.
+:- dynamic user:message_hook/3.
+
+load_checker(Problems) :-
+    retractall(load_problem(_)),
     prolog_dir(Dir),
-    forall(member(M, [antt_syntax, maraca_syntax, contract_search, rewrite_check, rewrite_outcome]),
-           ( atomic_list_concat([Dir, '/', M, '.pl'], F),
-             (   exists_file(F)
-             ->  catch(load_files(F, [if(not_loaded), silent(true)]), _, true)
-             ;   true
-             ) )),
+    setup_call_cleanup(
+        asserta((user:message_hook(T, K, _) :- memberchk(K, [error, warning]),
+                                               assertz(load_problem(T)), fail), Ref),
+        forall(member(M, [antt_syntax, maraca_syntax, contract_search, rewrite_check, rewrite_outcome]),
+               ( atomic_list_concat([Dir, '/', M, '.pl'], F),
+                 (   exists_file(F)
+                 ->  catch(load_files(F, [if(not_loaded)]), E, assertz(load_problem(E)))
+                 ;   assertz(load_problem(missing_file(M)))
+                 ) )),
+        erase(Ref)),
     findall(P, ( member(P, [antt_syntax:antt_tokens/3, antt_syntax:antt_check_text/2,
                             maraca_syntax:rt_check_text/2,
                             rattle_contract_search:rt_function/2,
@@ -73,7 +88,12 @@ load_checker(Missing) :-
                             rattle_rewrite_check:theorem_samples/4,
                             rewrite_outcome:rewrite_outcome/3]),
                  \+ defined(P) ),
-            Missing).
+            Missing),
+    findall(T, load_problem(T), Reported),
+    (   Missing == [], Reported == [] -> Problems = []
+    ;   Missing == [] -> Problems = [load_errors(Reported)]
+    ;   Problems = [missing(Missing)]
+    ).
 
 defined(M:N/A) :- functor(H, N, A), predicate_property(M:H, defined).
 

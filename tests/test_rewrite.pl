@@ -582,9 +582,23 @@ test(samples_without_requires_inconclusive) :-
     assertion(Code == 2),
     assertion(sub_string(Line, _, _, _, "could not run")).
 
-test(samples_that_could_not_run_inconclusive) :-
-    sample_outcome(checker_error(conflict(x)), Code, _),
-    assertion(Code == 2).
+test(samples_not_applicable_inconclusive) :-
+    sample_outcome(rewrite(not_shown(does_not_apply(t1, [loop_shape(left_fold)])), []), C1, _),
+    sample_outcome(not_in_fragment(rt_file), C2, _),
+    assertion(C1 == 2), assertion(C2 == 2).
+
+test(checker_error_in_samples_exits_1) :-
+    sample_outcome(checker_error(conflict(fits_resolved)), Code, [Line]),
+    assertion(Code == 1),
+    assertion(sub_string(Line, 0, _, _, "checker error: ")).
+
+test(unexpected_samples_report_exits_1) :-
+    sample_outcome(something_else, Code, _),
+    assertion(Code == 1).
+
+test(unexpected_rewrite_report_exits_1) :-
+    rewrite_outcome(something_else, Code, _),
+    assertion(Code == 1).
 
 test(not_checked_antt_inconclusive) :-
     syntax_outcome('f.rt', antt_not_checked(3, 4, imported_syntax), C1, _),
@@ -672,7 +686,25 @@ test(missing_lexer_is_setup_failure,
     assertion(Code == 1),
     assertion(sub_string(Out, 0, _, _, "setup: ")).
 
+% A required module that loads with an error (here a syntax error at its
+% end, after which SWI still defines the rest) is a setup failure too, never
+% a match.
+test(broken_dependency_is_setup_failure,
+     [setup(tmp_copy_with_broken_search(Tmp)), cleanup(delete_directory_and_contents(Tmp))]) :-
+    fixture(test_sum, '.rt', Rt), fixture(test_sum, '_specs.antt', Sp),
+    run_command(Tmp, [Rt, Sp], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, 0, _, _, "setup: ")).
+
+tmp_copy_with_broken_search(Tmp) :-
+    tmp_copy(['antt_syntax.pl', 'maraca_syntax.pl', 'contract_search.pl', 'rewrite_check.pl', 'rewrite_outcome.pl'], Tmp),
+    atom_concat(Tmp, '/prolog/contract_search.pl', F),
+    setup_call_cleanup(open(F, append, S), format(S, "~nbroken( :- .~n", []), close(S)).
+
 tmp_copy_without_lexer(Tmp) :-
+    tmp_copy(['maraca_syntax.pl', 'contract_search.pl', 'rewrite_check.pl', 'rewrite_outcome.pl'], Tmp).
+
+tmp_copy(Modules, Tmp) :-
     repo_root(Root),
     tmp_file(rewrite_check_copy, Tmp),
     make_directory(Tmp),
@@ -680,7 +712,7 @@ tmp_copy_without_lexer(Tmp) :-
     make_directory(TS), make_directory(TP),
     atom_concat(Root, '/scripts/rewrite_check.pl', S0), atom_concat(TS, '/rewrite_check.pl', S1),
     copy_file(S0, S1),
-    forall(member(M, ['maraca_syntax.pl', 'contract_search.pl', 'rewrite_check.pl', 'rewrite_outcome.pl']),
+    forall(member(M, Modules),
            ( atomic_list_concat([Root, '/prolog/', M], F0),
              atomic_list_concat([TP, '/', M], F1),
              copy_file(F0, F1) )).

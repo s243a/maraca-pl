@@ -46,7 +46,9 @@ rewrite_outcome(Other, 1, Line) :-
 %% sample_outcome(+Report, -Code, -Lines)
 %  Report is theorem_samples/4's. A mismatch overrides a match: it is a
 %  disagreement between the checker's theorem and the code on that input,
-%  not a Rattle proof failure. Sampling that couldn't run is never a pass.
+%  not a Rattle proof failure. Sampling that couldn't run (no input met the
+%  requires, or the theorems don't apply) is inconclusive, never a pass; a
+%  checker error or a report of another shape is an error.
 sample_outcome(samples(stats(N, H), []), Code, [Line]) :- !,
     (   H > 0
     ->  Code = 0,
@@ -54,8 +56,14 @@ sample_outcome(samples(stats(N, H), []), Code, [Line]) :- !,
     ;   Code = 2,
         format(string(Line), "samples: could not run: the requires held on none of ~d inputs, so T3 was not sampled", [N])
     ).
-sample_outcome(samples(_, Ms), 1, Lines) :- Ms \== [], !,
+sample_outcome(samples(_, Ms), 1, Lines) :- is_list(Ms), Ms \== [], !,
     maplist([M, L]>>format(string(L), "sampled mismatch: ~q (the checker's theorem and the code disagree on this input; not a Rattle proof failure)", [M]),
             Ms, Lines).
-sample_outcome(Other, 2, [Line]) :-
-    format(string(Line), "samples: could not run: ~q", [Other]).
+sample_outcome(rewrite(not_shown(Why), _), 2, [Line]) :- !,
+    format(string(Line), "samples: could not run: not shown ~q", [Why]).
+sample_outcome(not_in_fragment(What), 2, [Line]) :- !,
+    format(string(Line), "samples: could not run: not in fragment ~q", [What]).
+sample_outcome(checker_error(E), 1, [Line]) :- !,
+    format(string(Line), "checker error: ~q", [E]).
+sample_outcome(Other, 1, [Line]) :-
+    format(string(Line), "checker error: unexpected samples report ~q", [Other]).
