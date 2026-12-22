@@ -42,8 +42,9 @@
 %      included, fits in i64), `op?` becomes `opℤ` and the base B becomes
 %      `pos B`.
 % The rewritten term must equal the `ensures` right-hand side after renaming
-% bound variables. Anything else is "not shown", never "not equivalent": a
-% failed match is a gap in the theorem library, not a bug in the code.
+% bound variables. Anything else is "not shown", never "not equivalent": the
+% checker did not establish the claim, either way. It may be a limit of the
+% theorem library or a mismatch between the code and its contract.
 %
 % Deciding whether a theorem applies
 %   An extractor reads the parsed function (contract_search.pl's reader,

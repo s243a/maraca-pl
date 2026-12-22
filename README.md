@@ -106,8 +106,9 @@ line:
 and exits with 0 for a match, 2 when it shows nothing either way, and 1 for a
 refusal, an error, a missing part of `prolog/` or a sampled mismatch. A
 match trusts the theorems: until each is mirrored by an AnTT lemma that a
-Rattle build checks, it is not a proof. `not shown` is a gap in the theorems,
-not a bug in the code. `--samples` also runs the theorems' own statements on
+Rattle build checks, it is not a proof. `not shown` means the checker did
+not establish the claim, either way: it may be a limit of the checker's
+theorems, or a mismatch between the code and its contract. `--samples` also runs the theorems' own statements on
 boundary and random inputs, which covers those inputs only.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
