@@ -82,6 +82,7 @@
 :- use_module(library(lists)).
 :- use_module(library(readutil)).
 :- use_module(library(apply)).
+:- use_module(library(yall)).
 :- use_module(antt_syntax).
 
 %% grammar_pin(-Commit): the Rattle commit whose grammar spec this follows.
