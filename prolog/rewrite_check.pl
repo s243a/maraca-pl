@@ -523,7 +523,7 @@ alpha_equal(A, B) :- debruijn(A, [], DA), debruijn(B, [], DB), DA == DB.
 debruijn(lam(X, B), S, lam(DB)) :- !, debruijn(B, [X|S], DB).
 debruijn(n(X), S, D) :- !, ( nth0(I, S, Y), Y == X -> D = bound(I) ; D = free(X) ).
 debruijn(T, _, T) :- atomic(T), !.
-debruijn(T0, S, T) :- T0 =.. [F|As0], maplist([A0,A]>>debruijn(A0, S, A), As0, As), T =.. [F|As].
+debruijn(T0, S, T) :- T0 =.. [F|As0], maplist({S}/[A0,A]>>debruijn(A0, S, A), As0, As), T =.. [F|As].
 
 %% ============================================================
 %% Sampling the theorems' statements
@@ -601,7 +601,7 @@ eval_loop(in_either_panic(app(app(app(n(Fold), lam(P1, lam(P2, Body))), InitT), 
     value(InitT, Env, Z0),
     memberchk(Xs=List0, Env),
     fold_walk(Fold, Order, List0, List),
-    catch(( foldl([Item, Acc0, Acc]>>( fold_env(Fold, P1, P2, Acc0, Item, Env, E),
+    catch(( foldl({Fold, P1, P2, Env, Body}/[Item, Acc0, Acc]>>( fold_env(Fold, P1, P2, Acc0, Item, Env, E),
                                        checked_value(Body, E, Acc) ),
                   List, Z0, V),
             Outcome = returned(V) ),
@@ -627,7 +627,7 @@ eval_z(app(app(app(n(Fold), lam(P1, lam(P2, Body))), InitT), param(Xs)), Env, V)
     z_value(InitT, Env, Z0),
     memberchk(Xs=List0, Env),
     fold_walk(Fold, own, List0, List),
-    foldl([Item, Acc0, Acc]>>( fold_env(Fold, P1, P2, Acc0, Item, Env, E), z_value(Body, E, Acc) ),
+    foldl({Fold, P1, P2, Env, Body}/[Item, Acc0, Acc]>>( fold_env(Fold, P1, P2, Acc0, Item, Env, E), z_value(Body, E, Acc) ),
           List, Z0, V).
 
 z_value(bin(Op, L, R), Env, V) :- !, z_value(L, Env, A), z_value(R, Env, B), z_arith(Op, A, B, V).

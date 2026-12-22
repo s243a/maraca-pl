@@ -277,7 +277,7 @@ good_underscores(Ds) :-
     Ds = [F|_], F =\= 0'_, last(Ds, La), La =\= 0'_,
     \+ append(_, [0'_, 0'_|_], Ds).
 digits_value(Ds, R, V) :-
-    foldl([C, A0, A]>>( C =:= 0'_ -> A = A0 ; digit_val(C, D), A is A0*R + D ), Ds, 0, V).
+    foldl({R}/[C, A0, A]>>( C =:= 0'_ -> A = A0 ; digit_val(C, D), A is A0*R + D ), Ds, 0, V).
 num_kind(V, Plain, Kind) :- ( V < 4294967296 -> Kind = num(V, Plain) ; Kind = bignum ).
 
 % `from` is a word only at the head of its line, behind marks, with a `use`

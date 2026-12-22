@@ -15,6 +15,11 @@
 % compare with the counter-example search stay in UnifyWeaver, since the
 % search compares with the Prolog source.
 
+% Load library(yall) first, as a host program may: then the lambdas in the
+% modules below are compiled at load time, and a lambda's global variables
+% must be declared ({Free}/[X]>>Goal) or they are lost. UnifyWeaver's tests
+% load the modules in that state.
+:- use_module(library(yall)).
 :- use_module('../prolog/rewrite_check').
 :- use_module('../prolog/contract_search').
 :- use_module('../prolog/rewrite_outcome').
