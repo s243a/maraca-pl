@@ -17,6 +17,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y swi-prolog
       - name: Unit tests
         run: swipl -g run_tests -t halt tests/test_maraca.pl
+      - name: Rewrite checks
+        run: swipl -g run_tests -t halt tests/test_rewrite.pl
 
   corpus:
     # Every .rt file in Rattle at the pinned commit, with the AnTT in it.

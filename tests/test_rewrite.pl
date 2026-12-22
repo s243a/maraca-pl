@@ -1,0 +1,688 @@
+:- encoding(utf8).
+% SPDX-License-Identifier: Apache-2.0
+% Copyright (c) 2025 John William Creighton (@s243a)
+%
+% Tests of the rewrite checker (prolog/rewrite_check.pl) and of
+% scripts/rewrite_check.pl. Run from the repository's root:
+%     swipl -g run_tests -t halt tests/test_rewrite.pl
+%
+% The checks below were written in UnifyWeaver's tests/test_rattle_target.pl,
+% where they run on the code the Rattle target generates. Here they run on
+% that code as files in tests/fixtures/rewrite/: the same text, so the same
+% edits make the same mutants. Each file there equals UnifyWeaver's golden
+% file of that name (len_from_max, a test predicate with base i64::MAX, has
+% no golden file and was written out from the generator). Checks that
+% compare with the counter-example search stay in UnifyWeaver, since the
+% search compares with the Prolog source.
+
+:- use_module('../prolog/rewrite_check').
+:- use_module('../prolog/contract_search').
+:- use_module('../prolog/rewrite_outcome').
+:- use_module(library(plunit)).
+:- use_module(library(readutil)).
+:- use_module(library(process)).
+:- use_module(library(apply)).
+:- use_module(library(lists)).
+
+fixture(Name, Ext, Path) :-
+    source_file(user:fixture(_, _, _), Here),
+    file_directory_name(Here, TestDir),
+    format(atom(Path), '~w/fixtures/rewrite/~w~w', [TestDir, Name, Ext]).
+
+golden_rt(Name, Text) :-
+    fixture(Name, '.rt', F), read_file_to_string(F, Text, [encoding(utf8)]).
+golden_specs(Name, Text) :-
+    fixture(Name, '_specs.antt', F), read_file_to_string(F, Text, [encoding(utf8)]).
+
+plain_step(Pred, Code, Specs) :- golden_rt(Pred, Code), golden_specs(Pred, Specs).
+list_plain(Pred, Code, Specs) :- golden_rt(Pred, Code), golden_specs(Pred, Specs).
+fact_plain(Code, Specs) :- golden_rt(factorial, Code), golden_specs(factorial, Specs).
+step_golden(Pred, Rt, Sp) :- golden_rt(Pred, Rt), golden_specs(Pred, Sp).
+
+% The UnifyWeaver checks report each case by label; a failed case is
+% recorded, and the plunit test that ran it fails and lists it.
+:- dynamic failed/1.
+check(T, Goal) :-
+    (   catch(Goal, E, (print_message(error, E), fail))
+    ->  true
+    ;   assertz(failed(T))
+    ).
+check_fmt(Fmt, Args, Goal) :- format(atom(T), Fmt, Args), check(T, Goal).
+
+no_failures(Goal) :-
+    retractall(failed(_)),
+    with_output_to(string(_), call(Goal)),
+    findall(T, failed(T), Fs),
+    (   Fs == [] -> true
+    ;   forall(member(T, Fs), format(user_error, "  failed: ~w~n", [T])), fail
+    ).
+
+%% ============================================================
+%% Checks ported from UnifyWeaver
+%% ============================================================
+
+edit(none, S, S).
+
+edit(Old-New, S0, S) :-
+    once(sub_string(S0, B, _, A, Old)),
+    sub_string(S0, 0, B, _, Pre), sub_string(S0, _, A, 0, Post),
+    atomics_to_string([Pre, New, Post], S).
+
+
+
+% step_pred(Step, Pred, Loop): a predicate of each new step, and the loop it gets.
+step_pred(add_one, count_items, "    for _ in items {\n        acc += 1;\n    }\n").
+
+step_pred(sub, sub_fold, "    for &item in items {\n        acc -= item;\n    }\n").
+
+step_pred(mul, mul_fold, "    for &item in items {\n        acc *= item;\n    }\n").
+
+% The rewrite check on each step: T1 then T3, matched against the ensures,
+% the theorems sampled, then mutants it must not pass.
+step_rewrite(Pred, CodeEdits, SpecsEdits, Opts, Report) :-
+    plain_step(Pred, Code0, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, Opts, Report).
+
+step_rewrite_expect(Pred, Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    format(atom(T), 'Rattle: rewrite ~w (~w/3)', [Label, Pred]),
+    check(T,
+        ( step_rewrite(Pred, CodeEdits, SpecsEdits, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format('  expected ~q,~n  got ~q~n', [Pattern, R]), fail
+          ) )).
+
+% step_t3(Pred, T3): the ℤ fold T3 must give.
+step_t3(count_items, app(app(app(n(foldl), lam(acc, lam('_', bin(plus, n(acc), app(n(pos), num(1)))))), n(seed)), param(items))).
+
+step_t3(sub_fold, app(app(app(n(foldl), lam(acc, lam(item, bin(minus, n(acc), n(item))))), n(seed)), param(items))).
+
+step_t3(mul_fold, app(app(app(n(foldl), lam(acc, lam(item, bin(times, n(acc), n(item))))), n(seed)), param(items))).
+
+test_steps_rewrite_check :-
+    forall(step_t3(Pred, Want),
+        (   format(atom(T), 'Rattle: rewrite of ~w/3 by T1 and T3 matches its ensures', [Pred]),
+            check(T,
+                ( step_rewrite(Pred, [], [], [], R),
+                  R = rewrite(matched, [t1(_), t3(T3)]), T3 == Want,
+                  step_golden(Pred, Rt, Sp), rewrite_check(Rt, Sp, [], rewrite(matched, _)) ))
+        )).
+
+test_steps_theorem_samples :-
+    forall(step_pred(_, Pred, _),
+        check_fmt('Rattle: T1 and T3 agree with the ~w/3 code on sampled inputs', [Pred],
+            ( plain_step(Pred, Code, Specs),
+              theorem_samples(Code, Specs, [runs(2000), seed(1)], R),
+              (   R = samples(stats(N, H), []), H > 0
+              ->  format('  ~d sampled inputs, requires held on ~d~n', [N, H])
+              ;   format('  ~q~n', [R]), fail
+              ) ))),
+    % For - and *, the order of the fold shows only in where it panics: from
+    % i64::MAX, [1, -1] returns left to right and overflows right to left.
+    % (Acc + 1 can't tell the order, so it has no such check.)
+    forall(member(Pred, [sub_fold, mul_fold]),
+        check_fmt('Rattle: sampling catches T1 folding ~w/3 from the right', [Pred],
+            ( plain_step(Pred, Code, Specs),
+              theorem_samples(Code, Specs, [mutate(t1_right_fold)], R),
+              R = samples(_, Ms),
+              memberchk(mismatch(t1, _, code(_, fold(_))), Ms) ))),
+    forall(step_pred(_, Pred, _),
+        check_fmt('Rattle: sampling catches T3 used without its requires (~w/3)', [Pred],
+            ( plain_step(Pred, Code, Specs),
+              theorem_samples(Code, Specs, [mutate(t3_ignore_requires)], R),
+              R = samples(_, Ms),
+              memberchk(mismatch(t3, _, code(panic(_), z(_))), Ms) ))).
+
+test_steps_rewrite_mutants :-
+    % A requires that checks only the final value: T3 doesn't apply.
+    step_rewrite_expect(sub_fold, 'T3 does not apply when the requires checks only the final value',
+        [], ["Fits 64 total × PrefixDifferencesFit"-"PrefixDifferencesFit"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    step_rewrite_expect(mul_fold, 'T3 does not apply when the requires checks only the final product',
+        [], ["Fits 64 total × PrefixProductsFit"-"PrefixProductsFit"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    % A prefix rule for another step: sums are not products.
+    step_rewrite_expect(mul_fold, 'T3 does not apply when the requires bounds running sums',
+        [], ["PrefixProductsFit (total *ℤ x)"-"PrefixProductsFit (total +ℤ x)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    step_rewrite_expect(mul_fold, 'T3 does not apply to a body that adds',
+        ["acc *= item"-"acc += item"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    step_rewrite_expect(count_items, 'T3 does not apply when the rule counts by two',
+        [], ["PrefixCountsFit (total +ℤ pos 1)"-"PrefixCountsFit (total +ℤ pos 2)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    step_rewrite_expect(count_items, 'T3 does not apply when the rule names the item it ignores',
+        [], ["PrefixCountsFit total (_ ∷ rest)"-"PrefixCountsFit total (x ∷ rest)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    % Swapped operands: Acc = H - Acc is not one checked step on the accumulator.
+    step_rewrite_expect(sub_fold, 'T3 does not apply when the body swaps the operands',
+        ["acc -= item"-"acc = item - acc"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_is_one_checked_op])), [t1(_)])),
+    step_rewrite_expect(sub_fold, 'does not match an ensures that adds',
+        ["total -ℤ x"-"total +ℤ x"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    step_rewrite_expect(mul_fold, 'does not match an ensures with the operands swapped',
+        ["total *ℤ x"-"x *ℤ total"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    % A bare 1 is a natural number in AnTT, not the ℤ literal pos 1. The
+    % counter-example search can't tell them apart; the rewrite can.
+    step_rewrite_expect(count_items, 'does not match an ensures with the bare literal 1',
+        ["+ℤ pos 1"-"+ℤ 1"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    % Imports of the step's operator, and of pos.
+    step_rewrite_expect(sub_fold, 'T3 is unknown when the -ℤ import is missing',
+        [], ["use ℤ, ◌-ℤ◌"-"use ℤ"], [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t1(_)])),
+    step_rewrite_expect(mul_fold, 'T3 does not apply when *ℤ comes from another module',
+        [], ["from RattleIntegers.Integer use ℤ, ◌*ℤ◌"-"from RattleIntegers.Integer use ℤ\nfrom Other.Integer use ◌*ℤ◌"], [],
+        rewrite(not_shown(does_not_apply(t3, [operators_resolved])), [t1(_)])),
+    step_rewrite_expect(count_items, 'T3 is unknown when the pos import is missing',
+        [], ["use ℤ, pos, ◌+ℤ◌"-"use ℤ, ◌+ℤ◌"], [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t1(_)])),
+    % dot's review of f7d5e92: a pattern binder named pos hides the imported
+    % pos, so `pos +ℤ pos 1` would only look like the rule; and one named like
+    % the definition stands in for its unqualified self-call.
+    step_rewrite_expect(count_items, 'T3 does not apply when a rule binder is named pos',
+        [], ["PrefixCountsFit total (_ ∷ rest) = Fits 64 total × PrefixCountsFit (total +ℤ pos 1) rest"-
+             "PrefixCountsFit pos (_ ∷ rest) = Fits 64 pos × PrefixCountsFit (pos +ℤ pos 1) rest"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    step_rewrite_expect(sub_fold, 'T3 does not apply when a rule binder is named like the definition',
+        [], ["PrefixDifferencesFit total (x ∷ rest) = Fits 64 total × PrefixDifferencesFit (total -ℤ x) rest"-
+             "PrefixDifferencesFit total (x ∷ PrefixDifferencesFit) = Fits 64 total × PrefixDifferencesFit (total -ℤ x) PrefixDifferencesFit"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    % A parameter named pos hides the prelude's pos in the ensures.
+    step_rewrite_expect(count_items, 'does not compare when a parameter hides pos',
+        ["seed: i64"-"pos: i64", "= seed;"-"= pos;", "PrefixCountsFit seed"-"PrefixCountsFit pos",
+         ") seed items.now }"-") pos items.now }"], [], [],
+        rewrite(not_shown(does_not_apply(compare, [prelude_names_unshadowed])), [t1(_), t3(_)])),
+    % The reader refuses an item pattern it can't read, rather than guess.
+    step_rewrite_expect(count_items, 'is outside the fragment for a body that reads `_`',
+        ["acc += 1"-"acc += _"], [], [],
+        not_in_fragment(_)).
+
+% The rewrite check (R1) covers accumulator folds only, so it claims nothing
+% for factorial's loop; its contract rests on the search alone.
+test_factorial_rewrite_claims_nothing :-
+    check('Rattle: rewrite check claims nothing for factorial/2',
+        ( fact_plain(Code, Specs), rewrite_check(Code, Specs, [], R),
+          R = rewrite(not_shown(_), []) )).
+
+% The rewrite check on each right fold (slice R2): T2 then T3, matched against
+% the ensures, the theorems sampled, then mutants it must not pass.
+list_rewrite(Pred, CodeEdits, SpecsEdits, Opts, Report) :-
+    list_plain(Pred, Code0, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, Opts, Report).
+
+list_rewrite_expect(Pred, Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    format(atom(T), 'Rattle: rewrite ~w (~w/2)', [Label, Pred]),
+    check(T,
+        ( list_rewrite(Pred, CodeEdits, SpecsEdits, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format('  expected ~q,~n  got ~q~n', [Pattern, R]), fail
+          ) )).
+
+% list_t2(Pred, T2, T3): the checked right fold T2 must give, and the ℤ fold
+% T3 must give.
+list_t2(list_length,
+    in_either_panic(app(app(app(n(foldr), lam('_', lam(acc, checked(add, n(acc), num(1))))), num(0)), param(items))),
+    app(app(app(n(foldr), lam('_', lam(acc, bin(plus, n(acc), app(n(pos), num(1)))))), app(n(pos), num(0))), param(items))).
+
+list_t2(sum_right,
+    in_either_panic(app(app(app(n(foldr), lam(item, lam(acc, checked(add, n(item), n(acc))))), num(0)), param(items))),
+    app(app(app(n(foldr), lam(item, lam(acc, bin(plus, n(item), n(acc))))), app(n(pos), num(0))), param(items))).
+
+list_t2(sub_right,
+    in_either_panic(app(app(app(n(foldr), lam(item, lam(acc, checked(sub, n(item), n(acc))))), num(1)), param(items))),
+    app(app(app(n(foldr), lam(item, lam(acc, bin(minus, n(item), n(acc))))), app(n(pos), num(1))), param(items))).
+
+list_t2(mul_right,
+    in_either_panic(app(app(app(n(foldr), lam(item, lam(acc, checked(mul, n(item), n(acc))))), num(1)), param(items))),
+    app(app(app(n(foldr), lam(item, lam(acc, bin(times, n(item), n(acc))))), app(n(pos), num(1))), param(items))).
+
+test_list_fold_rewrite_check :-
+    forall(list_t2(Pred, Want2, Want3),
+        check_fmt('Rattle: rewrite of ~w/2 by T2 and T3 matches its ensures', [Pred],
+            ( list_rewrite(Pred, [], [], [], R),
+              R = rewrite(matched, [t2(T2), t3(T3)]), T2 == Want2, T3 == Want3,
+              rewrite_claim(R, Claim),
+              Claim == "rewrite matched under checker rules; not Rattle-proved",
+              format(atom(RtF), 'tests/fixtures/rewrite/~w.rt', [Pred]),
+              format(atom(AnttF), 'tests/fixtures/rewrite/~w_specs.antt', [Pred]),
+              read_file_to_string(RtF, Rt, [encoding(utf8)]),
+              read_file_to_string(AnttF, Sp, [encoding(utf8)]),
+              rewrite_check(Rt, Sp, [], rewrite(matched, _)) ))),
+    check('Rattle: rewrite of len_from_max/2 (base i64::MAX) by T2 and T3 matches its ensures',
+        ( list_rewrite(len_from_max, [], [], [], rewrite(matched, [t2(_), t3(_)])) )).
+
+test_list_fold_theorem_samples :-
+    forall(member(Pred, [list_length, sum_right, sub_right, mul_right, len_from_max]),
+        check_fmt('Rattle: T2 and T3 agree with the ~w/2 code on sampled inputs', [Pred],
+            ( list_plain(Pred, Code, Specs),
+              theorem_samples(Code, Specs, [runs(2000), seed(1)], R),
+              (   R = samples(stats(N, H), []), H > 0
+              ->  format('  ~d sampled inputs, requires held on ~d~n', [N, H])
+              ;   format('  ~q~n', [R]), fail
+              ) ))),
+    % The order of the fold shows in the result for - and in where it panics
+    % for + and *. (Acc + 1 can't tell the order, so it has no such check.)
+    forall(member(Pred, [sum_right, sub_right, mul_right]),
+        check_fmt('Rattle: sampling catches T2 folding ~w/2 from the left', [Pred],
+            ( list_plain(Pred, Code, Specs),
+              theorem_samples(Code, Specs, [mutate(t2_left_fold)], R),
+              R = samples(_, Ms),
+              memberchk(mismatch(t2, _, code(_, fold(_))), Ms) ))),
+    check('Rattle: sampling catches T2 folding sub_right/2 from the left on [1, -1]',
+        ( list_plain(sub_right, Code1, Specs1),
+          theorem_samples(Code1, Specs1, [mutate(t2_left_fold)], R1),
+          R1 = samples(_, Ms1),
+          memberchk(mismatch(t2, [[1, -1]], code(returned(3), fold(returned(-1)))), Ms1) )),
+    forall(member(Pred, [sum_right, sub_right, mul_right, len_from_max]),
+        check_fmt('Rattle: sampling catches T3 used without its requires (~w/2)', [Pred],
+            ( list_plain(Pred, Code, Specs),
+              theorem_samples(Code, Specs, [mutate(t3_ignore_requires)], R),
+              R = samples(_, Ms),
+              memberchk(mismatch(t3, _, code(panic(_), z(_))), Ms) ))).
+
+test_list_fold_rewrite_mutants :-
+    list_rewrite_expect(sum_right, 'T2 does not apply when the loop also writes another variable',
+        ["acc = item + acc;"-"let mut count: i64 = 0;\n        count += 1;\n        acc = item + acc;"], [], [],
+        rewrite(not_shown(does_not_apply(t2, [assigns_only(loop, acc), one_statement_step(loop),
+                                              step_reads_allowed(loop), step_arith_only(loop)])), [])),
+    list_rewrite_expect(sum_right, 'is unknown when the extractor misses a fact',
+        [], [], [drop_facts([no_exit(loop)])],
+        rewrite(not_shown(unknown(t2, [no_exit(loop)])), [])),
+    list_rewrite_expect(sum_right, 'gives a checker error on a contradictory fact',
+        [], [], [extra_facts([known_false(foldr_resolved)])],
+        checker_error(conflict(foldr_resolved))),
+    list_rewrite_expect(sum_right, 'T3 does not apply when the requires checks only the final sum',
+        [], ["RightSumsFit base (x ∷ rest) = RightSumsFit base rest × Fits 64"-"RightSumsFit base (x ∷ rest) = Fits 64"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    list_rewrite_expect(sub_right, 'T3 does not apply when the rule folds with another step',
+        [], ["foldr (λ item total. item -ℤ total) base rest"-"foldr (λ item total. item +ℤ total) base rest"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    list_rewrite_expect(sub_right, 'T3 does not apply when the rule swaps the step operands',
+        [], ["Fits 64 (x -ℤ foldr (λ item total. item -ℤ total) base rest)"-"Fits 64 (foldr (λ item total. item -ℤ total) base rest -ℤ x)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    list_rewrite_expect(mul_right, 'T3 does not apply when the rule bounds running sums',
+        [], ["Fits 64 (x *ℤ foldr"-"Fits 64 (x +ℤ foldr"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    list_rewrite_expect(sum_right, 'T3 does not apply when a rule binder is named foldr',
+        [], ["RightSumsFit base (x ∷ rest) = RightSumsFit base rest × Fits 64 (x +ℤ foldr (λ item total. item +ℤ total) base rest)"-
+             "RightSumsFit foldr (x ∷ rest) = RightSumsFit foldr rest × Fits 64 (x +ℤ foldr (λ item total. item +ℤ total) foldr rest)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    list_rewrite_expect(sub_right, 'T3 does not apply when the requires names another base',
+        ["specs.RightDifferencesFit (pos 1)"-"specs.RightDifferencesFit (pos 2)"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [requires_is_fits_fold])), [t2(_)])),
+    list_rewrite_expect(sub_right, 'T3 does not apply without a requires',
+        ["    requires { specs.RightDifferencesFit (pos 1) items.now }\n"-""], [], [],
+        rewrite(not_shown(does_not_apply(t3, [requires_is_fits_fold])), [t2(_)])),
+    % Swapped operands in the body: `acc = acc - item` is not the right fold's
+    % step, the item on the left.
+    list_rewrite_expect(sub_right, 'T3 does not apply when the body swaps the operands',
+        ["acc = item - acc"-"acc = acc - item"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_is_one_checked_op])), [t2(_)])),
+    % Walking the list from left to right makes it T1's loop, and the right
+    % prefix-fits rule is not the left one.
+    list_rewrite_expect(sub_right, 'T3 does not apply when the body walks from left to right',
+        ["items.iter().rev()"-"items"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_is_one_checked_op])), [t1(_)])),
+    list_rewrite_expect(sum_right, 'T3 does not apply to the left-to-right loop of acc += item',
+        ["for &item in items.iter().rev() {\n        acc = item + acc;"-"for &item in items {\n        acc += item;"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    list_rewrite_expect(sub_right, 'does not match an ensures with the operands swapped',
+        ["ensures { result ≡ foldr (λ item total. item -ℤ total)"-"ensures { result ≡ foldr (λ item total. total -ℤ item)"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t2(_), t3(_)])),
+    list_rewrite_expect(sum_right, 'does not match an ensures with the operands swapped (no commutation rule)',
+        ["ensures { result ≡ foldr (λ item total. item +ℤ total)"-"ensures { result ≡ foldr (λ item total. total +ℤ item)"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t2(_), t3(_)])),
+    list_rewrite_expect(sub_right, 'does not match an ensures with another base',
+        ["total) (pos 1) items.now }"-"total) (pos 2) items.now }"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t2(_), t3(_)])),
+    % A bare 1 is a natural number in AnTT, not the ℤ literal pos 1; the search
+    % can't tell them apart, the rewrite can.
+    list_rewrite_expect(sub_right, 'does not match an ensures with the bare base 1',
+        ["total) (pos 1) items.now }"-"total) 1 items.now }"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t2(_), t3(_)])),
+    list_rewrite_expect(sub_right, 'is unknown when the ensures folds from the left',
+        ["ghost { from std.List use foldr }"-"ghost { from std.List use foldl }",
+         "foldr (λ item total. item -ℤ total)"-"foldl (λ total item. item -ℤ total)"], [], [],
+        rewrite(not_shown(unknown(compare, [foldr_resolved])), [t2(_), t3(_)])),
+    list_rewrite_expect(sub_right, 'is unknown when the foldr ghost import is commented out',
+        ["ghost { from std.List use foldr };"-"// ghost { from std.List use foldr };"], [], [],
+        rewrite(not_shown(unknown(compare, [foldr_resolved])), [t2(_), t3(_)])),
+    list_rewrite_expect(sub_right, 'is outside the fragment when the specs do not import foldr',
+        [], ["use List, [], foldr, ◌∷◌"-"use List, [], ◌∷◌"], [],
+        not_in_fragment(not_imported(foldr))),
+    list_rewrite_expect(sub_right, 'T3 is unknown when the -ℤ import is missing',
+        [], ["use ℤ, ◌-ℤ◌"-"use ℤ"], [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t2(_)])),
+    list_rewrite_expect(list_length, 'T3 is unknown when the pos import is missing',
+        [], ["use ℤ, pos, ◌+ℤ◌"-"use ℤ, ◌+ℤ◌"], [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t2(_)])),
+    list_rewrite_expect(list_length, 'T3 does not apply when the rule counts by two',
+        [], ["base rest +ℤ pos 1)"-"base rest +ℤ pos 2)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    list_rewrite_expect(list_length, 'T3 does not apply when the rule names the item it ignores',
+        [], ["RightCountsFit base (_ ∷ rest)"-"RightCountsFit base (x ∷ rest)"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
+    % A parameter named foldr hides std.List's foldr in the ensures.
+    list_rewrite_expect(sub_right, 'does not compare when a parameter hides foldr',
+        ["items: &[i64]"-"foldr: &[i64]", "in items.iter()"-"in foldr.iter()",
+         "(pos 1) items.now }"-"(pos 1) foldr.now }", "(pos 1) items.now }"-"(pos 1) foldr.now }"], [], [],
+        rewrite(not_shown(does_not_apply(compare, [prelude_names_unshadowed])), [t2(_), t3(_)])),
+    % dot's review of bd0ba3b: a literal outside i64 (which rustc refuses) is
+    % not a seed or a step the rewrite claims a fold from, whatever the contract
+    % says. The largest i64 base still matches.
+    list_rewrite_expect(list_length, 'T2 does not apply to a base outside i64',
+        ["acc: i64 = 0;"-"acc: i64 = 9223372036854775808;",
+         "(pos 0) items.now }"-"(pos 9223372036854775808) items.now }",
+         "(pos 0) items.now }"-"(pos 9223372036854775808) items.now }"], [], [],
+        rewrite(not_shown(does_not_apply(t2, [init_pure(acc)])), [])),
+    list_rewrite_expect(list_length, 'matches from the base i64::MAX',
+        ["acc: i64 = 0;"-"acc: i64 = 9223372036854775807;",
+         "(pos 0) items.now }"-"(pos 9223372036854775807) items.now }",
+         "(pos 0) items.now }"-"(pos 9223372036854775807) items.now }"], [], [],
+        rewrite(matched, [t2(_), t3(_)])),
+    list_rewrite_expect(list_length, 'T2 does not apply to a step literal outside i64',
+        ["acc += 1"-"acc += 9223372036854775808", "+ℤ pos 1)"-"+ℤ pos 9223372036854775808)"],
+        ["+ℤ pos 1)"-"+ℤ pos 9223372036854775808)"], [],
+        rewrite(not_shown(does_not_apply(t2, [step_arith_only(loop)])), [])),
+    step_rewrite_expect(count_items, 'T1 does not apply to a step literal outside i64',
+        ["acc += 1"-"acc += 9223372036854775808", "+ℤ pos 1)"-"+ℤ pos 9223372036854775808)"],
+        ["+ℤ pos 1)"-"+ℤ pos 9223372036854775808)"], [],
+        rewrite(not_shown(does_not_apply(t1, [step_arith_only(loop)])), [])),
+    check('Rattle: rewrite claims nothing for a right-fold mutant it does not match',
+        ( list_rewrite(sub_right, ["acc = item - acc"-"acc = acc - item"], [], [], R),
+          rewrite_claim(R, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
+
+% Check 9: rewrite check, slice R1 of docs/proposals/RATTLE_REWRITE_PROOFS.md
+% (tests/rattle_check/rewrite_check.pl). T1 turns the loop into a checked
+% left fold in Either Panic; T3, under a requires that is the resolved
+% prefix-fits definition, turns it into a fold over ℤ; the result must equal
+% the ensures. A match is "rewrite matched under checker rules; not
+% Rattle-proved": it trusts T1 and T3, which are sampled below. Each side
+% condition is read in three values; a missing fact is unknown, a fact and
+% its known_false together are a checker error.
+rewrite_mutant(CodeEdits, SpecsEdits, Opts, Report) :-
+    golden_rt(test_sum, Code0),
+    golden_specs(test_sum, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, Opts, Report).
+
+rewrite_expect(Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    check(Label,
+        ( rewrite_mutant(CodeEdits, SpecsEdits, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format('  expected ~q,~n  got ~q~n', [Pattern, R]), fail
+          ) )).
+
+test_rewrite_check :-
+    check('Rattle: rewrite of test_sum by T1 and T3 matches its ensures',
+        ( rewrite_mutant([], [], [], R),
+          R = rewrite(matched, [t1(T1), t3(T3)]),
+          T1 = in_either_panic(app(app(app(n(foldl), lam(acc, lam(item, checked(add, n(acc), n(item))))), n(seed)), param(items))),
+          T3 = app(app(app(n(foldl), lam(acc, lam(item, bin(plus, n(acc), n(item))))), n(seed)), param(items)),
+          rewrite_claim(R, Claim),
+          Claim == "rewrite matched under checker rules; not Rattle-proved",
+          format('  ~s~n', [Claim]) )),
+    check('Rattle: rewrite check also matches the golden test_sum files',
+        ( read_file_to_string('tests/fixtures/rewrite/test_sum.rt', Rt, [encoding(utf8)]),
+          read_file_to_string('tests/fixtures/rewrite/test_sum_specs.antt', Sp, [encoding(utf8)]),
+          rewrite_check(Rt, Sp, [], rewrite(matched, _)) )).
+
+% The theorems' statements on sampled inputs: T1's checked fold against the
+% code, panics included, and T3's ℤ fold where the requires holds. Two wrong
+% theorems show the sampling can fail: T1 folding from the right misses
+% MAX with [1, -1] (the code panics at MAX + 1), and T3 used without its
+% requires misses MAX with [1].
+test_rewrite_theorem_samples :-
+    check('Rattle: T1 and T3 agree with the code on sampled inputs',
+        ( golden_rt(test_sum, Code),
+          golden_specs(test_sum, Specs),
+          theorem_samples(Code, Specs, [runs(2000), seed(1)], R),
+          (   R = samples(stats(N, H), []), H > 0
+          ->  format('  ~d sampled inputs, requires held on ~d~n', [N, H])
+          ;   format('  ~q~n', [R]), fail
+          ) )),
+    check('Rattle: sampling catches T1 folding from the right',
+        ( golden_rt(test_sum, Code1),
+          golden_specs(test_sum, Specs1),
+          theorem_samples(Code1, Specs1, [mutate(t1_right_fold)], R1),
+          R1 = samples(_, Ms1),
+          memberchk(mismatch(t1, [[1, -1], 9223372036854775807],
+                             code(panic(overflow(add)), fold(returned(9223372036854775807)))), Ms1) )),
+    check('Rattle: sampling catches T3 used without its requires',
+        ( golden_rt(test_sum, Code2),
+          golden_specs(test_sum, Specs2),
+          theorem_samples(Code2, Specs2, [mutate(t3_ignore_requires)], R2),
+          R2 = samples(_, Ms2),
+          memberchk(mismatch(t3, [[1], 9223372036854775807],
+                             code(panic(overflow(add)), z(9223372036854775808))), Ms2) )).
+
+% Mutants the rewrite check must not pass. The note's four: another
+% variable written in the loop (T1 doesn't apply), a requires that checks only
+% the final sum (T3 doesn't apply), a fact the extractor misses (unknown), a
+% contradictory fact (checker error). Then #4514's mutants and two gaps.
+test_rewrite_mutants :-
+    rewrite_expect('Rattle: rewrite T1 does not apply when the loop also writes another variable',
+        [ "acc += item;"-"let mut count: i64 = 0;\n        count += 1;\n        acc += item;" ], [], [],
+        rewrite(not_shown(does_not_apply(t1, [assigns_only(loop, acc), one_statement_step(loop),
+                                              step_reads_allowed(loop), step_arith_only(loop)])), [])),
+    rewrite_expect('Rattle: rewrite T3 does not apply when the requires checks only the final sum',
+        [], ["Fits 64 total × PrefixSumsFit"-"PrefixSumsFit"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite is unknown when the extractor misses a fact',
+        [], [], [drop_facts([no_exit(loop)])],
+        rewrite(not_shown(unknown(t1, [no_exit(loop)])), [])),
+    rewrite_expect('Rattle: rewrite gives a checker error on a contradictory fact',
+        [], [], [extra_facts([known_false(fits_resolved)])],
+        checker_error(conflict(fits_resolved))),
+    rewrite_expect('Rattle: rewrite T3 does not apply to a body that subtracts',
+        ["acc += item"-"acc -= item"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite does not match an ensures that drops the seed',
+        ["x) seed items.now }"-"x) 0 items.now }"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    rewrite_expect('Rattle: rewrite T3 does not apply when the requires names another seed',
+        ["specs.PrefixSumsFit seed"-"specs.PrefixSumsFit 0"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [requires_is_fits_fold])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite T3 does not apply without a requires',
+        ["    requires { specs.PrefixSumsFit seed items.now }\n"-""], [], [],
+        rewrite(not_shown(does_not_apply(t3, [requires_is_fits_fold])), [t1(_)])),
+    % Three values: without the import, Fits is unresolved (no evidence
+    % either way), so T3 is unknown rather than inapplicable.
+    rewrite_expect('Rattle: rewrite T3 is unknown when Fits is not imported',
+        [], ["from Rattle.core.specs.Numbers.Int use Fits\n"-""], [],
+        rewrite(not_shown(unknown(t3, [fits_resolved])), [t1(_)])),
+    % A gap, not a bug: no commutation rule in R1, so x +ℤ total is not shown.
+    rewrite_expect('Rattle: rewrite reports an ensures with swapped operands as not shown',
+        ["λ total x. total +ℤ x"-"λ total x. x +ℤ total"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    % dot's review of 9c3d090: a `let` before the loop can shadow a parameter
+    % the contracts name; on ([], 7) this body returns 0, the ensures 7.
+    rewrite_expect('Rattle: rewrite T1 does not apply when a let shadows a parameter',
+        ["    let mut acc"-"    let seed: i64 = 0;\n    let mut acc"], [], [],
+        rewrite(not_shown(does_not_apply(t1, [loop_shape(left_fold)])), [])),
+    rewrite_expect('Rattle: rewrite T1 does not apply when the loop variable reuses a parameter name',
+        ["for &item in items {\n        acc += item;"-"for &seed in items {\n        acc += seed;"], [], [],
+        rewrite(not_shown(does_not_apply(t1, [names_distinct(loop)])), [])),
+    % Imports come from the readers' parses, so a commented-out import counts
+    % as missing (unknown), and Fits from another module doesn't apply.
+    rewrite_expect('Rattle: rewrite is unknown when the foldl ghost import is commented out',
+        ["ghost { from std.List use foldl };"-"// ghost { from std.List use foldl };"], [], [],
+        rewrite(not_shown(unknown(compare, [foldl_resolved])), [t1(_), t3(_)])),
+    rewrite_expect('Rattle: rewrite T3 is unknown when the Fits import is commented out',
+        [], ["from Rattle.core.specs.Numbers.Int use Fits"-"-- from Rattle.core.specs.Numbers.Int use Fits"], [],
+        rewrite(not_shown(unknown(t3, [fits_resolved])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite T3 does not apply when Fits comes from another module',
+        [], ["from Rattle.core.specs.Numbers.Int use Fits"-"from Other.Numbers use Fits"], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_resolved])), [t1(_)])),
+    % dot's review of f7d80bc: +ℤ, ∷, [] and the types are checked against
+    % the generated specs' import set and the definition's signature.
+    rewrite_expect('Rattle: rewrite T3 is unknown when the ℤ operator import is missing',
+        [], ["from RattleIntegers.Integer use ℤ, ◌+ℤ◌\n"-""], [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite T3 does not apply when +ℤ comes from another module',
+        [], ["from RattleIntegers.Integer use ℤ, ◌+ℤ◌"-"from Other.Integer use ℤ, ◌+ℤ◌"], [],
+        rewrite(not_shown(does_not_apply(t3, [operators_resolved])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite T3 does not apply when ∷ comes from another module',
+        [], ["from std.List use List, [], ◌∷◌"-"from std.List use List, []\nfrom Other.List use ◌∷◌"], [],
+        rewrite(not_shown(does_not_apply(t3, [operators_resolved])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite T3 does not apply when the definition has another signature',
+        [], ["PrefixSumsFit : ℤ → List ℤ → Type 0"-"PrefixSumsFit : ℤ → ℤ → Type 0"], [],
+        rewrite(not_shown(does_not_apply(t3, [def_signature_matches])), [t1(_)])),
+    rewrite_expect('Rattle: rewrite T3 is unknown when the definition has no signature',
+        [], ["pub PrefixSumsFit : ℤ → List ℤ → Type 0\n"-""], [],
+        rewrite(not_shown(unknown(t3, [def_signature_matches])), [t1(_)])),
+    check('Rattle: rewrite claims nothing for a mutant it does not match',
+        ( rewrite_mutant(["acc += item"-"acc -= item"], [], [], R),
+          rewrite_claim(R, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
+
+%% ============================================================
+%% plunit
+%% ============================================================
+
+:- begin_tests(rewrite_check).
+
+test(test_sum_matches)      :- no_failures(test_rewrite_check).
+test(test_sum_samples)      :- no_failures(test_rewrite_theorem_samples).
+test(test_sum_mutants)      :- no_failures(test_rewrite_mutants).
+test(steps_match)           :- no_failures(test_steps_rewrite_check).
+test(steps_samples)         :- no_failures(test_steps_theorem_samples).
+test(steps_mutants)         :- no_failures(test_steps_rewrite_mutants).
+test(right_folds_match)     :- no_failures(test_list_fold_rewrite_check).
+test(right_folds_samples)   :- no_failures(test_list_fold_theorem_samples).
+test(right_folds_mutants)   :- no_failures(test_list_fold_rewrite_mutants).
+test(factorial_not_shown)   :- no_failures(test_factorial_rewrite_claims_nothing).
+
+:- end_tests(rewrite_check).
+
+%% ============================================================
+%% What the command prints and exits with
+%% ============================================================
+
+% A sampled mismatch exits 1, overriding the match. Only a deliberately
+% wrong theorem gives one, so this is pinned through rewrite_outcome.
+:- begin_tests(rewrite_outcome).
+
+test(sampled_mismatch_exits_1) :-
+    golden_rt(sub_right, Rt), golden_specs(sub_right, Sp),
+    once(theorem_samples(Rt, Sp, [mutate(t2_left_fold)], S)),
+    sample_outcome(S, Code, [Line|_]),
+    assertion(Code == 1),
+    assertion(sub_string(Line, 0, _, _, "sampled mismatch: ")),
+    assertion(sub_string(Line, _, _, _, "not a Rattle proof failure")).
+
+test(samples_without_requires_inconclusive) :-
+    sample_outcome(samples(stats(10, 0), []), Code, [Line]),
+    assertion(Code == 2),
+    assertion(sub_string(Line, _, _, _, "could not run")).
+
+test(samples_that_could_not_run_inconclusive) :-
+    sample_outcome(checker_error(conflict(x)), Code, _),
+    assertion(Code == 2).
+
+test(not_checked_antt_inconclusive) :-
+    syntax_outcome('f.rt', antt_not_checked(3, 4, imported_syntax), C1, _),
+    syntax_outcome('f.antt', not_checked(imported_syntax), C2, _),
+    assertion(C1 == 2), assertion(C2 == 2).
+
+test(syntax_refusal_exits_1) :-
+    syntax_outcome('f.rt', refused(1, 12), C, _),
+    assertion(C == 1).
+
+test(checker_error_exits_1) :-
+    rewrite_outcome(checker_error(conflict(fits_resolved)), C, _),
+    assertion(C == 1).
+
+:- end_tests(rewrite_outcome).
+
+% The command itself, run as a separate process from a checkout of this
+% repository alone.
+:- begin_tests(rewrite_command).
+
+repo_root(Root) :-
+    source_file(user:fixture(_, _, _), Here),
+    file_directory_name(Here, TestDir),
+    file_directory_name(TestDir, Root).
+
+run_command(Root, Args, Code, Out) :-
+    atom_concat(Root, '/scripts/rewrite_check.pl', Script),
+    process_create(path(swipl), [Script|Args],
+                   [stdout(pipe(O)), stderr(null), process(P)]),
+    read_string(O, _, Out), close(O),
+    process_wait(P, exit(Code)).
+
+run_fixture(Opts, Name, Code, Out) :-
+    repo_root(Root),
+    fixture(Name, '.rt', Rt), fixture(Name, '_specs.antt', Sp),
+    append(Opts, [Rt, Sp], Args),
+    run_command(Root, Args, Code, Out).
+
+test(left_fold_matched) :-
+    run_fixture([], test_sum, Code, Out),
+    assertion(Code == 0),
+    assertion(Out == "matched: rewrite matched under checker rules; not Rattle-proved\n").
+
+test(subtraction_right_fold_matched) :-
+    run_fixture([], sub_right, Code, Out),
+    assertion(Code == 0),
+    assertion(sub_string(Out, 0, _, _, "matched: ")).
+
+test(samples_after_match) :-
+    run_fixture(['--samples'], sub_fold, Code, Out),
+    assertion(Code == 0),
+    assertion(sub_string(Out, _, _, _, "samples: no mismatch on ")).
+
+test(unsupported_not_shown) :-
+    run_fixture([], factorial, Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not shown: ")).
+
+test(outside_fragment) :-
+    repo_root(Root),
+    atom_concat(Root, '/tests/fixtures/accept/rattle/cat_main.rt', Rt),
+    fixture(test_sum, '_specs.antt', Sp),
+    run_command(Root, [Rt, Sp], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not in fragment: ")).
+
+test(syntax_refused, [setup(tmp_file_stream(text, F, S)), cleanup(delete_file(F))]) :-
+    write(S, "fn f() { a b }\n"), close(S),
+    repo_root(Root), fixture(test_sum, '_specs.antt', Sp),
+    run_command(Root, [F, Sp], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, 0, _, _, "syntax: ")).
+
+test(usage) :-
+    repo_root(Root),
+    run_command(Root, [], Code, _),
+    assertion(Code == 1).
+
+% Without the lexer the command stops with a setup failure, never with
+% "not in fragment".
+test(missing_lexer_is_setup_failure,
+     [setup(tmp_copy_without_lexer(Tmp)), cleanup(delete_directory_and_contents(Tmp))]) :-
+    fixture(test_sum, '.rt', Rt), fixture(test_sum, '_specs.antt', Sp),
+    run_command(Tmp, [Rt, Sp], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, 0, _, _, "setup: ")).
+
+tmp_copy_without_lexer(Tmp) :-
+    repo_root(Root),
+    tmp_file(rewrite_check_copy, Tmp),
+    make_directory(Tmp),
+    atom_concat(Tmp, '/scripts', TS), atom_concat(Tmp, '/prolog', TP),
+    make_directory(TS), make_directory(TP),
+    atom_concat(Root, '/scripts/rewrite_check.pl', S0), atom_concat(TS, '/rewrite_check.pl', S1),
+    copy_file(S0, S1),
+    forall(member(M, ['maraca_syntax.pl', 'contract_search.pl', 'rewrite_check.pl', 'rewrite_outcome.pl']),
+           ( atomic_list_concat([Root, '/prolog/', M], F0),
+             atomic_list_concat([TP, '/', M], F1),
+             copy_file(F0, F1) )).
+
+:- end_tests(rewrite_command).

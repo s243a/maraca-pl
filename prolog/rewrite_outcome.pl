@@ -1,0 +1,61 @@
+:- encoding(utf8).
+% SPDX-License-Identifier: Apache-2.0
+% Copyright (c) 2025 John William Creighton (@s243a)
+%
+% rewrite_outcome.pl - what scripts/rewrite_check.pl prints and exits with,
+% for each result. Kept apart from the script so that the tests can pin
+% every exit code, including a sampled mismatch, which only a deliberately
+% wrong theorem (a test option the command doesn't offer) can produce.
+%
+% Exit codes:
+%   0  matched (and, with --samples, no sampled mismatch)
+%   2  inconclusive: not shown, not in the checker's fragment, AnTT text that
+%      maraca-pl didn't fully check, or sampling that couldn't run
+%   1  a syntax refusal, a checker error, a sampled mismatch, a usage error
+%      or a setup failure (such as a missing lexer)
+
+:- module(rewrite_outcome, [
+    syntax_outcome/4,       % +File, +SyntaxResult, -Code, -Line
+    rewrite_outcome/3,      % +RewriteReport, -Code, -Line
+    sample_outcome/3        % +SamplesReport, -Code, -Lines
+]).
+
+:- use_module(library(apply)).
+
+%% syntax_outcome(+File, +Result, -Code, -Line)
+%  Result is maraca_syntax's or antt_syntax's. Line is "" for ok.
+syntax_outcome(_, ok, 0, "") :- !.
+syntax_outcome(File, R, 2, Line) :-
+    ( R = antt_not_checked(_, _, _) ; R = not_checked(_) ), !,
+    format(string(Line), "not checked: ~w: ~q", [File, R]).
+syntax_outcome(File, R, 1, Line) :-
+    format(string(Line), "syntax: ~w: ~q", [File, R]).
+
+%% rewrite_outcome(+Report, -Code, -Line)
+rewrite_outcome(rewrite(matched, _), 0,
+                "matched: rewrite matched under checker rules; not Rattle-proved") :- !.
+rewrite_outcome(rewrite(not_shown(Why), _), 2, Line) :- !,
+    format(string(Line), "not shown: ~q", [Why]).
+rewrite_outcome(not_in_fragment(What), 2, Line) :- !,
+    format(string(Line), "not in fragment: ~q", [What]).
+rewrite_outcome(checker_error(E), 1, Line) :- !,
+    format(string(Line), "checker error: ~q", [E]).
+rewrite_outcome(Other, 1, Line) :-
+    format(string(Line), "checker error: unexpected report ~q", [Other]).
+
+%% sample_outcome(+Report, -Code, -Lines)
+%  Report is theorem_samples/4's. A mismatch overrides a match: it is a
+%  disagreement between the checker's theorem and the code on that input,
+%  not a Rattle proof failure. Sampling that couldn't run is never a pass.
+sample_outcome(samples(stats(N, H), []), Code, [Line]) :- !,
+    (   H > 0
+    ->  Code = 0,
+        format(string(Line), "samples: no mismatch on ~d sampled inputs (requires held on ~d); sampled inputs only", [N, H])
+    ;   Code = 2,
+        format(string(Line), "samples: could not run: the requires held on none of ~d inputs, so T3 was not sampled", [N])
+    ).
+sample_outcome(samples(_, Ms), 1, Lines) :- Ms \== [], !,
+    maplist([M, L]>>format(string(L), "sampled mismatch: ~q (the checker's theorem and the code disagree on this input; not a Rattle proof failure)", [M]),
+            Ms, Lines).
+sample_outcome(Other, 2, [Line]) :-
+    format(string(Line), "samples: could not run: ~q", [Other]).

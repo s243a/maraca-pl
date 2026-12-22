@@ -83,6 +83,41 @@ Prolog flags. A file of several megabytes may need more than SWI-Prolog's
 default `table_space`; the scripts raise it to 4 GB, and a host program can do
 the same with `set_prolog_flag(table_space, Bytes)`.
 
+## Rewrite checks
+
+`scripts/rewrite_check.pl` goes one step past syntax for a small fragment:
+the accumulator folds that UnifyWeaver's Rattle target generates.
+
+```sh
+swipl scripts/rewrite_check.pl path/to/file.rt path/to/specs/Lib.antt
+swipl scripts/rewrite_check.pl --samples path/to/file.rt path/to/specs/Lib.antt
+```
+
+It checks the syntax of both files, then rewrites the function with named
+theorems (a loop becomes a fold with a lambda, and checked i64 arithmetic
+becomes integer arithmetic only under a requires that keeps every running
+value in range) and compares the result with its `ensures`. It prints one
+line:
+
+- `matched: rewrite matched under checker rules; not Rattle-proved`
+- `not shown: ...`, `not in fragment: ...` or `not checked: ...`
+- `syntax: ...`, `checker error: ...`, `setup: ...` or `sampled mismatch: ...`
+
+and exits with 0 for a match, 2 when it shows nothing either way, and 1 for a
+refusal, an error, a missing part of `prolog/` or a sampled mismatch. A
+match trusts the theorems: until each is mirrored by an AnTT lemma that a
+Rattle build checks, it is not a proof. `not shown` is a gap in the theorems,
+not a bug in the code. `--samples` also runs the theorems' own statements on
+boundary and random inputs, which covers those inputs only.
+
+From Prolog, `rewrite_check/4` and `theorem_samples/4` in
+`prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in
+`prolog/contract_search.pl`. The design, the theorems and their side
+conditions are in UnifyWeaver's
+[RATTLE_REWRITE_PROOFS.md](https://github.com/s243a/UnifyWeaver/blob/main/docs/proposals/RATTLE_REWRITE_PROOFS.md).
+UnifyWeaver loads these modules from its maraca-pl submodule; nothing here
+loads UnifyWeaver.
+
 ## What it checks
 
 Everything Rattle's grammar checks before macro expansion: items, attributes,
@@ -163,6 +198,7 @@ listed above at the two commits, and run the corpus checks below.
 
 ```sh
 swipl -g run_tests -t halt tests/test_maraca.pl
+swipl -g run_tests -t halt tests/test_rewrite.pl      # the rewrite checks
 scripts/check_corpus.sh path/to/rattle-checkout       # all of Rattle's .rt files
 scripts/check_antt_corpus.sh path/to/rattle-checkout  # all of Rattle's .antt files
 ```
@@ -191,7 +227,8 @@ sparse checkout of Rattle at the pin.
 
 ## Later
 
-Proofs are out of scope for now. Ideas for later: check that a contract names
+Proofs are out of scope for now; the rewrite checks above are a step toward
+them, not a proof. Ideas for later: check that a contract names
 only what is in scope, which would also let AnTT's operators be resolved; then
 macro expansion, once generated code calls macros.
 
