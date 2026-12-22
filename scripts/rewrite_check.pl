@@ -77,7 +77,7 @@ load_checker(Problems) :-
         forall(member(M, [antt_syntax, maraca_syntax, contract_search, rewrite_check, rewrite_outcome]),
                ( atomic_list_concat([Dir, '/', M, '.pl'], F),
                  (   exists_file(F)
-                 ->  catch(load_files(F, [if(not_loaded)]), E, assertz(load_problem(E)))
+                 ->  catch(load_files(F, [if(not_loaded)]), E, loader_exception(E))
                  ;   assertz(load_problem(missing_file(M)))
                  ) )),
         erase(Ref)),
@@ -94,6 +94,12 @@ load_checker(Problems) :-
     ;   Missing == [] -> Problems = [load_errors(Reported)]
     ;   Problems = [missing(Missing)]
     ).
+
+% An exception from load_files/2 is printed here, since the line on stdout
+% says the details are on stderr.
+loader_exception(E) :-
+    assertz(load_problem(E)),
+    catch(print_message(error, E), _, format(user_error, "~q~n", [E])).
 
 defined(M:N/A) :- functor(H, N, A), predicate_property(M:H, defined).
 
