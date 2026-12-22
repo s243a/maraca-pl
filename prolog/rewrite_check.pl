@@ -72,6 +72,7 @@
 
 :- use_module(library(lists)).
 :- use_module(library(apply)).
+:- use_module(library(yall)).
 :- use_module(library(option)).
 :- use_module(library(random)).
 :- use_module(contract_search, [rt_function/2, run_function/4, eval_contract/5,

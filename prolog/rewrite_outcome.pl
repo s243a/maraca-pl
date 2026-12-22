@@ -21,6 +21,7 @@
 ]).
 
 :- use_module(library(apply)).
+:- use_module(library(yall)).
 
 %% syntax_outcome(+File, +Result, -Code, -Line)
 %  Result is maraca_syntax's or antt_syntax's. Line is "" for ok.

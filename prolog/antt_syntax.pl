@@ -50,6 +50,7 @@
 :- use_module(library(lists)).
 :- use_module(library(readutil)).
 :- use_module(library(apply)).
+:- use_module(library(yall)).
 
 %% ============================================================
 %% Entry points
