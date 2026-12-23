@@ -73,7 +73,11 @@
 %      invariant from step 1). The step's one checked + at step k evaluates
 %      s k, so for n from 0 to H the loop evaluates s 1, ..., s n and never
 %      s (n + 1); it can't panic when s 1, ..., s H all fit in i64
-%      (stops_before_next; for Fibonacci from (1, 0), H at most 92). Under
+%      (stops_before_next; for Fibonacci from (1, 0), H at most 92; only
+%      the additions the loop runs are bounded, so with H = 0, P0 + C0 may
+%      be outside i64). H must also be at most 1000, the search's loop fuel
+%      (bound_within_cap), so the checker never walks or samples a huge
+%      range: a larger H is "not shown". Under
 %      the requires the result is `on_nat n (λ k. linrec S0 S1 k)`, s n
 %      for n = pos k, with S0 = C0 and S1 = P0 + C0. (on_nat and linrec are
 %      the checker's notation, not AnTT names.)
@@ -250,7 +254,8 @@ side_conditions(t6, [ensures_is_result_equation, ensures_spec_of_param, sign_spl
                      prelude_names_unshadowed]).
 side_conditions(t4, [loop_shape(two_value_loop), two_value_signature(fn), names_distinct(two_value),
                      init_pair(state), two_value_range(loop), two_value_step(loop), no_exit(loop),
-                     result_curr(two_value), requires_bounds(two_value), stops_before_next(two_value)]).
+                     result_curr(two_value), requires_bounds(two_value), bound_within_cap(two_value),
+                     stops_before_next(two_value)]).
 side_conditions(t4_specs, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
                            recurrence_def, int_names_resolved, def_signatures_match,
                            prelude_names_unshadowed]).
@@ -793,17 +798,31 @@ two_value_step([let(T, imm, Sum), assign(P, set, var(C1)), assign(C, set, var(T1
 %  at step k (k from 1 to n) gives the sequence's value s k, so under the
 %  requires the values it evaluates are s 1, ..., s n, and it never
 %  computes s (n + 1): stops_before_next holds when every one of s 1, ...,
-%  s H fits in i64 (for Fibonacci from (1, 0), H at most 92).
+%  s H fits in i64 (for Fibonacci from (1, 0), H at most 92). Only the
+%  additions the loop runs are bounded: with H = 0 nothing is added, so
+%  P0 + C0 may be outside i64.
+%  R3 is a small slice: H must be at most the search's loop fuel (1000), so
+%  that the checker walks s 1, ..., s H and samples every n in 0..H without
+%  a large H hanging it or exhausting memory (dot's review of a24725f). A
+%  larger H is known_false(bound_within_cap(two_value)), "not shown", and
+%  the sequence is not walked.
+two_value_cap(1000).
+
 two_value_bound_facts(Req, N, Seq, Hi, Facts) :-
     (   Req \== none, N \== none,
         antt_term(Req, ReqT),
         ReqT = bin(both, bin(le, app(n(pos), num(0)), n(N1)), bin(le, n(N2), app(n(pos), num(H)))),
         N1 == N, N2 == N, integer(H), H >= 0
-    ->  Hi = H,
-        (   Seq = seq(S0, S1)
-        ->  fact_if(seq_fits(S0, S1, H), stops_before_next(two_value), F2),
-            Facts = [requires_bounds(two_value), F2]
-        ;   Facts = [requires_bounds(two_value)]        % no seeds: nothing to bound
+    ->  two_value_cap(Cap),
+        (   H =< Cap
+        ->  Hi = H,
+            (   Seq = seq(S0, S1)
+            ->  fact_if(seq_fits(S0, S1, H), stops_before_next(two_value), F2),
+                Facts = [requires_bounds(two_value), bound_within_cap(two_value), F2]
+            ;   Facts = [requires_bounds(two_value), bound_within_cap(two_value)]   % no seeds: nothing to bound
+            )
+        ;   Hi = none,
+            Facts = [requires_bounds(two_value), known_false(bound_within_cap(two_value))]
         )
     ;   Hi = none, Facts = [known_false(requires_bounds(two_value))]
     ).
@@ -918,7 +937,10 @@ seq_term(N, seq(S0, S1), on_nat(n(N), lam(k, app(app(app(n(linrec), num(S0)), nu
 %  sequence value (kind t4_specs). Mutants: t4_off_by_one (s (k + 1)) and
 %  t4_specs_other_base (the specs' sequence from S1 + 1).
 %  Report = samples(stats(Checked, RequiresHeld), Mismatches,
-%  checked(every(0, Hi), edges(Es))).
+%  checked(every(0, Hi), edges(Es))). An n whose loop runs past the fuel is
+%  inconclusive, not a mismatch: with no mismatch on the other inputs the
+%  report is then not_in_fragment(loop_out_of_fuel). (H is at most the cap,
+%  so this is a guard, not a case the slice meets.)
 two_value_samples(Fn, Specs, Facts, two_value(t(N, Seq, Hi, SpecSeq)), Options, Report) :-
     conditions(t4, Facts, R4), conditions(t4_specs, Facts, RS),
     (   R4 == ok, RS == ok, N \== none, Seq \== none, Hi \== none, SpecSeq \== none
@@ -927,30 +949,42 @@ two_value_samples(Fn, Specs, Facts, two_value(t(N, Seq, Hi, SpecSeq)), Options, 
         Edge = [-9223372036854775808, -1, Hi1, 9223372036854775807],
         numlist(0, Hi, Every),
         append(Every, Edge, Ns),
-        foldl(two_value_sample_one(Specs, Fn, Seq, SpecSeq, Mutate), Ns, s(0, 0, []), s(Count, H, Found0)),
+        foldl(two_value_sample_one(Specs, Fn, Seq, SpecSeq, Mutate), Ns,
+              s(0, 0, [], false), s(Count, H, Found0, OutOfFuel)),
         reverse(Found0, Found),
         first_mismatch_per_kind(Found, Firsts),
-        Report = samples(stats(Count, H), Firsts, checked(every(0, Hi), edges(Edge)))
+        (   Firsts == [], OutOfFuel == true
+        ->  Report = not_in_fragment(loop_out_of_fuel)
+        ;   Report = samples(stats(Count, H), Firsts, checked(every(0, Hi), edges(Edge)))
+        )
     ;   R4 \== ok -> Report = rewrite(not_shown(R4), [])
     ;   RS \== ok -> Report = rewrite(not_shown(RS), [])
     ;   Report = checker_error(facts_without_shape(t4))
     ).
 
-two_value_sample_one(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, s(K0, H0, F0), s(K, H, F)) :-
-    K is K0 + 1,
-    eval_contract(Specs, Fn, [N], requires, Req),
+% once/1: the code's run leaves choice points, and a thousand runs in a row
+% would keep them all.
+two_value_sample_one(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, s(K0, H0, F0, O0), S) :-
+    once(eval_contract(Specs, Fn, [N], requires, Req)),
     (   Req == true
-    ->  H is H0 + 1,
-        run_function(Fn, [N], [], Code),
+    ->  once(run_function(Fn, [N], [], Code)),
+        (   Code = no_result(_)
+        ->  S = s(K0, H0, F0, true)
+        ;   K is K0 + 1, H is H0 + 1,
+            two_value_sample_check(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, Code, F0, F),
+            S = s(K, H, F, O0)
+        )
+    ;   K is K0 + 1, S = s(K, H0, F0, O0)
+    ).
+
+two_value_sample_check(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, Code, F0, F) :-
         ( Mutate == t4_off_by_one -> N4 is N + 1 ; N4 = N ),
         seq_value(S0, S1, N4, V4),
         (   Code == returned(V4) -> F1 = F0 ; F1 = [mismatch(t4, [N], code(Code, seq(V4)))|F0] ),
         ( Mutate == t4_specs_other_base -> B1m is B1 + 1 ; B1m = B1 ),
         seq_value(B0, B1m, N, VS),
-        eval_contract(Specs, Fn, [N], ensures(VS), Holds),
-        (   Holds == true -> F = F1 ; F = [mismatch(t4_specs, [N], specs_differ(seq(VS)))|F1] )
-    ;   H = H0, F = F0
-    ).
+        once(eval_contract(Specs, Fn, [N], ensures(VS), Holds)),
+        (   Holds == true -> F = F1 ; F = [mismatch(t4_specs, [N], specs_differ(seq(VS)))|F1] ).
 
 %% ============================================================
 %% Rewrites

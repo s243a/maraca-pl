@@ -1004,13 +1004,20 @@ eval_contract(Specs, fn(_, Params, Req, Ens, _), Args, Which, Holds) :-
         findall(P=A, nth1_pair(Params, Args, P, _, A), ParamEnv),
         findall(P=A, nth1_pair(Params, Args, P, slice(_), A), NowEnv),
         append([Extra, ParamEnv, [now(NowEnv)]], Env),
-        spec_fuel(Fuel),
-        b_setval(rattle_spec_fuel, Fuel),
-        empty_assoc(Memo0), b_setval(rattle_spec_memo, Memo0),
-        catch(eval_antt(Term, Specs, Env, V), rattle_out_of_fuel,
-              fragment_error(contract_out_of_fuel)),
+        % Evaluated inside findall/3, which keeps only the value: the fuel and
+        % the table of reused values are global variables, and their old
+        % versions would otherwise stay on the trail for as long as the
+        % caller doesn't backtrack (a thousand evaluations in a row did).
+        findall(V0, eval_contract_term(Term, Specs, Env, V0), [V]),
         (   memberchk(V, [true, false]) -> Holds = V ; fragment_error(contract_not_a_proposition(V)) )
     ).
+
+eval_contract_term(Term, Specs, Env, V) :-
+    spec_fuel(Fuel),
+    b_setval(rattle_spec_fuel, Fuel),
+    empty_assoc(Memo0), b_setval(rattle_spec_memo, Memo0),
+    catch(eval_antt(Term, Specs, Env, V), rattle_out_of_fuel,
+          fragment_error(contract_out_of_fuel)), !.
 
 nth1_pair(Params, Args, P, T, A) :- nth1(I, Params, param(P, T)), nth1(I, Args, A).
 

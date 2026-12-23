@@ -773,6 +773,19 @@ test_fib_rewrite_check :-
         ( golden_rt(test_fib, Rt2), golden_specs(test_fib, Sp20),
           edit("FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 2", Sp20, Sp2),
           classify_input(Rt2, Sp2, fib_source, [1], held(cex(ensures_violated, _))) )),
+    % dot's review of a24725f: the reused values belong to one contract's
+    % evaluation, so specs with the same name and arguments but another
+    % definition, evaluated next, get their own values; and an evaluation
+    % that fails leaves nothing behind for the next.
+    check('Rattle: reused definition values do not cross from one evaluation to the next',
+        ( golden_rt(test_fib, Rt4), golden_specs(test_fib, Sp4),
+          edit("FibNat zero = pos 0"-"FibNat zero = pos 5", Sp4, Sp4b),
+          classify_input(Rt4, Sp4, fib_source, [10], V4a), V4a == held(ok),
+          classify_input(Rt4, Sp4b, fib_source, [10], V4b), V4b = held(cex(ensures_violated, _)),
+          classify_input(Rt4, Sp4, fib_source, [10], V4c), V4c == held(ok),
+          edit("FibNat zero = pos 0\n"-"", Sp4, Sp4c),
+          classify_input(Rt4, Sp4c, fib_source, [10], V4d), V4d == not_in_fragment(no_equation_matches('FibNat')),
+          classify_input(Rt4, Sp4, fib_source, [10], V4e), V4e == held(ok) )),
     check('Rattle: a nested zero must be imported',
         ( golden_rt(test_fib, Rt3), golden_specs(test_fib, Sp30),
           edit("from Prim.Native.Nat use suc, zero, ℕ"-"from Prim.Native.Nat use suc, ℕ", Sp30, Sp3),
@@ -794,6 +807,61 @@ test_fib_theorem_samples :-
               R = samples(_, Ms, _),
               memberchk(mismatch(K, _, _), Ms),
               sample_outcome(R, 1, _) ))).
+
+% dot's review of a24725f: T4 for other seeds, the bound at H = 0, and the
+% cap on H.
+fib_other(CodeEdits, SpecsEdits, R, S) :-
+    golden_rt(test_fib, Code0), golden_specs(test_fib, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, [], R),
+    theorem_samples(Code, Specs, [], S).
+
+test_fib_other_seeds :-
+    check('Rattle: T4 matches seeds (2, 3) against specs from (3, 5), checked on every n in 0..10',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 2;",
+                     "let mut curr: i64 = 0;"-"let mut curr: i64 = 3;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 10"],
+                    ["FibNat zero = pos 0"-"FibNat zero = pos 3",
+                     "FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 5"], R1, S1),
+          fib_seq(3, 5, W1),
+          R1 == rewrite(matched, [t4(W1), t4_specs(W1)]),
+          S1 = samples(stats(_, 11), [], checked(every(0, 10), _)),
+          sample_outcome(S1, 0, _) )),
+    % With H = 0 the loop adds nothing, so P0 + C0 (here 2^63) is not bounded.
+    check('Rattle: T4 matches at H = 0 when the first sum, never evaluated, is outside i64',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 9223372036854775807;",
+                     "let mut curr: i64 = 0;"-"let mut curr: i64 = 1;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 0"],
+                    ["FibNat zero = pos 0"-"FibNat zero = pos 1",
+                     "FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 9223372036854775808"], R2, S2),
+          fib_seq(1, 9223372036854775808, W2),
+          R2 == rewrite(matched, [t4(W2), t4_specs(W2)]),
+          S2 = samples(stats(_, 1), [], checked(every(0, 0), _)),
+          sample_outcome(S2, 0, _) )),
+    check('Rattle: T4 does not apply at H = 1 when the first sum is outside i64',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 9223372036854775807;",
+                     "let mut curr: i64 = 0;"-"let mut curr: i64 = 1;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 1"], [], R3, _),
+          R3 == rewrite(not_shown(does_not_apply(t4, [stops_before_next(two_value)])), []) )),
+    % Zero seeds never overflow, so only the cap stops a huge H: not shown, at
+    % once, with nothing walked or allocated.
+    forall(member(H, [1001, 1000000000000, 100000000000000000000]),
+        check_fmt('Rattle: T4 is not shown for zero seeds with H = ~w, past the cap', [H],
+            ( format(string(Bound), "n ≤ℤ pos ~d", [H]),
+              fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 0;",
+                         "n ≤ℤ pos 92"-Bound],
+                        ["FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 0"], R4, S4),
+              R4 == rewrite(not_shown(does_not_apply(t4, [bound_within_cap(two_value)])), []),
+              S4 == R4,
+              sample_outcome(S4, 2, _) ))),
+    check('Rattle: T4 matches zero seeds at the cap, H = 1000, checked on every n',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 0;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 1000"],
+                    ["FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 0"], R5, S5),
+          R5 = rewrite(matched, _),
+          S5 = samples(stats(_, 1001), [], checked(every(0, 1000), _)),
+          sample_outcome(S5, 0, _) )).
 
 test_fib_rewrite_mutants :-
     % The code.
@@ -915,6 +983,7 @@ test(flip_mutants)          :- no_failures(test_flip_rewrite_mutants).
 test(fib_match)             :- no_failures(test_fib_rewrite_check).
 test(fib_samples)           :- no_failures(test_fib_theorem_samples).
 test(fib_mutants)           :- no_failures(test_fib_rewrite_mutants).
+test(fib_other_seeds)       :- no_failures(test_fib_other_seeds).
 
 :- end_tests(rewrite_check).
 
@@ -982,6 +1051,18 @@ test(flip_samples_print_range) :-
     assertion(sub_string(Line, _, _, _, "n in -3..5 (edges -3, 0, 5)")),
     sample_outcome(samples(stats(12, 12), [mismatch(t5, [1], x)], sampled(range(-3, 5), edges([]))), C2, _),
     assertion(C2 == 1).
+
+% dot's review of a24725f: "checked every n" needs the requires to hold on
+% each of them; fewer is inconclusive, and a mismatch still exits 1.
+test(two_value_samples_every_n_or_inconclusive) :-
+    sample_outcome(samples(stats(7, 5), [], checked(every(0, 4), edges([-1, 5]))), C1, [L1]),
+    assertion(C1 == 0),
+    assertion(sub_string(L1, _, _, _, "every n the requires allows, 0..4")),
+    sample_outcome(samples(stats(7, 4), [], checked(every(0, 4), edges([-1, 5]))), C2, [L2]),
+    assertion(C2 == 2),
+    assertion(sub_string(L2, _, _, _, "could not check every n")),
+    sample_outcome(samples(stats(7, 4), [mismatch(t4, [2], x)], checked(every(0, 4), edges([]))), C3, _),
+    assertion(C3 == 1).
 
 test(checker_error_exits_1) :-
     rewrite_outcome(checker_error(conflict(fits_resolved)), C, _),

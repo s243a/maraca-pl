@@ -122,7 +122,8 @@ loop, whose loop runs `n` times, `n` is drawn from `i64::MIN..999` (the loop
 fuel is 1000) and the line says so, with the edge values it sampled; an `n`
 past the fuel is inconclusive (exit 2), never a mismatch. For the two-value
 loop, every `n` the requires allows (0 to 92 for Fibonacci) is checked, and
-the line says so.
+the line says so; the requires' bound may be at most 1000, the loop fuel, and
+a larger one is not shown.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in
