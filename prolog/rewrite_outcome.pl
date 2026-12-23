@@ -62,6 +62,19 @@ sample_outcome(samples(stats(N, H), [], sampled(range(Lo, Hi), edges(Es))), Code
     ;   Code = 2,
         format(string(Line), "samples: could not run: none of ~d inputs was checked, n in ~d..~d", [N, Lo, Hi])
     ).
+% The two-value loop's report (R3) says which n were checked: every n the
+% requires allows, and edge values outside it (where the requires fails, so
+% nothing is compared).
+sample_outcome(samples(stats(N, H), [], checked(every(Lo, Hi), edges(Es))), Code, [Line]) :- !,
+    (   H > 0
+    ->  Code = 0,
+        atomic_list_concat(Es, ', ', EsA),
+        format(string(Line), "samples: no mismatch on every n the requires allows, ~d..~d (~d of ~d inputs; edges ~w refused by the requires); checked inputs only", [Lo, Hi, H, N, EsA])
+    ;   Code = 2,
+        format(string(Line), "samples: could not run: the requires held on none of ~d inputs", [N])
+    ).
+sample_outcome(samples(Stats, Ms, checked(_, _)), Code, Lines) :- !,
+    sample_outcome(samples(Stats, Ms), Code, Lines).
 sample_outcome(samples(Stats, Ms, sampled(_, _)), Code, Lines) :- !,
     sample_outcome(samples(Stats, Ms), Code, Lines).
 sample_outcome(samples(stats(N, H), []), Code, [Line]) :- !,

@@ -88,7 +88,8 @@ the same with `set_prolog_flag(table_space, Bytes)`.
 `scripts/rewrite_check.pl` goes one step past syntax for a small fragment:
 the accumulator folds that UnifyWeaver's Rattle target generates, and the
 loop that flips a bool `n` times for a pair of mutually recursive
-predicates such as `is_even/1` and `is_odd/1`.
+predicates such as `is_even/1` and `is_odd/1`, and the loop over two running
+values for Fibonacci (`test_fib/2`).
 
 ```sh
 swipl scripts/rewrite_check.pl path/to/file.rt path/to/specs/Lib.antt
@@ -100,7 +101,10 @@ theorems (a loop becomes a fold with a lambda, and checked i64 arithmetic
 becomes integer arithmetic only under a requires that keeps every running
 value in range) and compares the result with its `ensures`. For the flip loop, the loop
 becomes a case split on the sign of `n` and the specs' mutual pair becomes
-the same case split. It prints one line (one per function, each starting
+the same case split. For the two-value loop, the loop becomes the value
+of a two-term recurrence, under a requires that bounds `n` so that the loop
+never computes a value outside i64, and the specs' recurrence becomes the
+same value. It prints one line (one per function, each starting
 with the function's name, for a file with several):
 
 - `matched: rewrite matched under checker rules; not Rattle-proved`
@@ -116,7 +120,9 @@ theorems, or a mismatch between the code and its contract. `--samples` also runs
 boundary and random inputs, which covers those inputs only. For the flip
 loop, whose loop runs `n` times, `n` is drawn from `i64::MIN..999` (the loop
 fuel is 1000) and the line says so, with the edge values it sampled; an `n`
-past the fuel is inconclusive (exit 2), never a mismatch.
+past the fuel is inconclusive (exit 2), never a mismatch. For the two-value
+loop, every `n` the requires allows (0 to 92 for Fibonacci) is checked, and
+the line says so.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in
