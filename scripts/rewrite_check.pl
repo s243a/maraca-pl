@@ -14,6 +14,11 @@
 % --samples also runs the theorems' own statements on boundary and random
 % inputs (theorem_samples/4). That covers those inputs only.
 %
+% A file with several functions (S2.5's is_even and is_odd) is checked one
+% function at a time, in file order; each line then starts with the
+% function's name, and the exit code is the worst of theirs (1, then 2,
+% then 0).
+%
 % Exit codes: 0 matched, 2 inconclusive, 1 refused, error or mismatch; see
 % prolog/rewrite_outcome.pl.
 :- set_prolog_flag(table_space, 4_000_000_000).   % for very large AnTT texts
@@ -46,9 +51,9 @@ run(Samples, RtFile, SpecsFile, Code) :-
     ->  read_text(RtFile, Rt), read_text(SpecsFile, Specs),
         syntax(RtFile, Rt, SpecsFile, Specs, SCode),
         (   SCode =:= 0
-        ->  rattle_rewrite_check:rewrite_check(Rt, Specs, [], Report),
-            report(Report, RCode),
-            samples(Samples, Report, Rt, Specs, RCode, Code)
+        ->  function_options(Rt, FnOpts),
+            maplist(check_function(Samples, Rt, Specs), FnOpts, Codes),
+            worst(Codes, Code)
         ;   Code = SCode
         )
     ;   Problems = [missing(Missing)]
@@ -84,9 +89,11 @@ load_checker(Problems) :-
     findall(P, ( member(P, [antt_syntax:antt_tokens/3, antt_syntax:antt_check_text/2,
                             maraca_syntax:rt_check_text/2,
                             rattle_contract_search:rt_function/2,
+                            rattle_contract_search:rt_functions/2,
                             rattle_rewrite_check:rewrite_check/4,
                             rattle_rewrite_check:theorem_samples/4,
-                            rewrite_outcome:rewrite_outcome/3]),
+                            rewrite_outcome:rewrite_outcome/3,
+                            rewrite_outcome:worst_code/2]),
                  \+ defined(P) ),
             Missing),
     findall(T, load_problem(T), Reported),
@@ -121,18 +128,39 @@ syntax(RtFile, Rt, SpecsFile, Specs, Code) :-
     ;   Code = 2
     ).
 
-report(Report, Code) :-
+% One option list per function: [] for a file with one function (or one
+% the reader refuses, which rewrite_check/4 then reports), else
+% [function(Name)] for each, in file order.
+function_options(Rt, FnOpts) :-
+    catch(rattle_contract_search:rt_functions(Rt, Fns), rattle_fragment(_), Fns = []),
+    (   Fns = [_, _|_]
+    ->  findall([function(N)], member(fn(N, _, _, _, _), Fns), FnOpts)
+    ;   FnOpts = [[]]
+    ).
+
+check_function(Samples, Rt, Specs, Opts, Code) :-
+    ( Opts = [function(N)] -> format(string(Prefix), "~w: ", [N]) ; Prefix = "" ),
+    rattle_rewrite_check:rewrite_check(Rt, Specs, Opts, Report),
+    report(Prefix, Report, RCode),
+    samples(Samples, Prefix, Opts, Report, Rt, Specs, RCode, Code).
+
+worst(Codes, Code) :- rewrite_outcome:worst_code(Codes, Code).
+
+report(Prefix, Report, Code) :-
     rewrite_outcome:rewrite_outcome(Report, Code, Line),
-    print_line(Line).
+    print_line(Prefix, Line).
 
 % --samples runs only after a match: without one the theorems don't apply.
-samples(false, _, _, _, Code, Code) :- !.
-samples(true, rewrite(matched, _), Rt, Specs, 0, Code) :- !,
-    rattle_rewrite_check:theorem_samples(Rt, Specs, [], S),
+samples(false, _, _, _, _, _, Code, Code) :- !.
+samples(true, Prefix, Opts, rewrite(matched, _), Rt, Specs, 0, Code) :- !,
+    rattle_rewrite_check:theorem_samples(Rt, Specs, Opts, S),
     rewrite_outcome:sample_outcome(S, Code, Lines),
-    maplist(print_line, Lines).
-samples(true, _, _, _, Code, Code) :-
-    print_line("samples: not run (no match)").
+    maplist(print_line(Prefix), Lines).
+samples(true, Prefix, _, _, _, _, Code, Code) :-
+    print_line(Prefix, "samples: not run (no match)").
+
+print_line(_, "") :- !.
+print_line(Prefix, L) :- format("~s~s~n", [Prefix, L]).
 
 print_line("") :- !.
 print_line(L) :- format("~s~n", [L]).

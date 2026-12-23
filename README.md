@@ -86,7 +86,9 @@ the same with `set_prolog_flag(table_space, Bytes)`.
 ## Rewrite checks
 
 `scripts/rewrite_check.pl` goes one step past syntax for a small fragment:
-the accumulator folds that UnifyWeaver's Rattle target generates.
+the accumulator folds that UnifyWeaver's Rattle target generates, and the
+loop that flips a bool `n` times for a pair of mutually recursive
+predicates such as `is_even/1` and `is_odd/1`.
 
 ```sh
 swipl scripts/rewrite_check.pl path/to/file.rt path/to/specs/Lib.antt
@@ -96,8 +98,10 @@ swipl scripts/rewrite_check.pl --samples path/to/file.rt path/to/specs/Lib.antt
 It checks the syntax of both files, then rewrites the function with named
 theorems (a loop becomes a fold with a lambda, and checked i64 arithmetic
 becomes integer arithmetic only under a requires that keeps every running
-value in range) and compares the result with its `ensures`. It prints one
-line:
+value in range) and compares the result with its `ensures`. For the flip loop, the loop
+becomes a case split on the sign of `n` and the specs' mutual pair becomes
+the same case split. It prints one line (one per function, each starting
+with the function's name, for a file with several):
 
 - `matched: rewrite matched under checker rules; not Rattle-proved`
 - `not shown: ...`, `not in fragment: ...` or `not checked: ...`
@@ -109,7 +113,10 @@ match trusts the theorems: until each is mirrored by an AnTT lemma that a
 Rattle build checks, it is not a proof. `not shown` means the checker did
 not establish the claim, either way: it may be a limit of the checker's
 theorems, or a mismatch between the code and its contract. `--samples` also runs the theorems' own statements on
-boundary and random inputs, which covers those inputs only.
+boundary and random inputs, which covers those inputs only. For the flip
+loop, whose loop runs `n` times, `n` is drawn from `i64::MIN..999` (the loop
+fuel is 1000) and the line says so, with the edge values it sampled; an `n`
+past the fuel is inconclusive (exit 2), never a mismatch.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in
