@@ -113,7 +113,10 @@ match trusts the theorems: until each is mirrored by an AnTT lemma that a
 Rattle build checks, it is not a proof. `not shown` means the checker did
 not establish the claim, either way: it may be a limit of the checker's
 theorems, or a mismatch between the code and its contract. `--samples` also runs the theorems' own statements on
-boundary and random inputs, which covers those inputs only.
+boundary and random inputs, which covers those inputs only. For the flip
+loop, whose loop runs `n` times, `n` is drawn from `i64::MIN..999` (the loop
+fuel is 1000) and the line says so, with the edge values it sampled; an `n`
+past the fuel is inconclusive (exit 2), never a mismatch.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in

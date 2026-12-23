@@ -17,7 +17,8 @@
 :- module(rewrite_outcome, [
     syntax_outcome/4,       % +File, +SyntaxResult, -Code, -Line
     rewrite_outcome/3,      % +RewriteReport, -Code, -Line
-    sample_outcome/3        % +SamplesReport, -Code, -Lines
+    sample_outcome/3,       % +SamplesReport, -Code, -Lines
+    worst_code/2            % +Codes, -Code (a file with several functions)
 ]).
 
 :- use_module(library(apply)).
@@ -50,6 +51,13 @@ rewrite_outcome(Other, 1, Line) :-
 %  not a Rattle proof failure. Sampling that couldn't run (no input met the
 %  requires, or the theorems don't apply) is inconclusive, never a pass; a
 %  checker error or a report of another shape is an error.
+% The flip loop's report also says which n were sampled (R5): its range and
+% the edge values sampled before the random ones.
+sample_outcome(samples(stats(N, _), [], sampled(range(Lo, Hi), edges(Es))), 0, [Line]) :- !,
+    atomic_list_concat(Es, ', ', EsA),
+    format(string(Line), "samples: no mismatch on ~d sampled inputs, n in ~d..~d (edges ~w); sampled inputs only", [N, Lo, Hi, EsA]).
+sample_outcome(samples(Stats, Ms, sampled(_, _)), Code, Lines) :- !,
+    sample_outcome(samples(Stats, Ms), Code, Lines).
 sample_outcome(samples(stats(N, H), []), Code, [Line]) :- !,
     (   H > 0
     ->  Code = 0,
@@ -68,3 +76,9 @@ sample_outcome(checker_error(E), 1, [Line]) :- !,
     format(string(Line), "checker error: ~q", [E]).
 sample_outcome(Other, 1, [Line]) :-
     format(string(Line), "checker error: unexpected samples report ~q", [Other]).
+
+%% worst_code(+Codes, -Code): the exit code for a file with several
+%  functions, the worst of theirs: 1, then 2, then 0.
+worst_code(Codes, 1) :- memberchk(1, Codes), !.
+worst_code(Codes, 2) :- memberchk(2, Codes), !.
+worst_code(_, 0).

@@ -590,10 +590,24 @@ test_flip_theorem_samples :-
         check_fmt('Rattle: T5 and T6 agree with the ~w/1 code and specs on sampled inputs', [Fn],
             ( golden_rt(is_even, Rt), golden_specs(is_even, Sp),
               theorem_samples(Rt, Sp, [function(Fn), runs(2000), seed(1)], R),
-              (   R = samples(stats(N, N), []), N > 2000
+              (   R = samples(stats(N, N), [], sampled(range(-9223372036854775808, 999), edges(Es))),
+                  N > 2000,
+                  % dot's review of 449d76a: the report says what was sampled.
+                  subset([-9223372036854775808, -9223372036854775807, -1, 0, 1, 998, 999], Es)
               ->  format('  ~d sampled inputs~n', [N])
               ;   format('  ~q~n', [R]), fail
               ) ))),
+    % Past the loop fuel is inconclusive, not a mismatch; a bad range is an
+    % error, checked as the search checks it.
+    check('Rattle: T5 sampling past the loop fuel (n up to 1001) is inconclusive',
+        ( golden_rt(is_even, Rt1), golden_specs(is_even, Sp1),
+          theorem_samples(Rt1, Sp1, [function(is_even), i64_range(-9223372036854775808, 1001)], R1),
+          R1 == not_in_fragment(loop_out_of_fuel) )),
+    check('Rattle: T5 sampling refuses a malformed range',
+        ( golden_rt(is_even, Rt2), golden_specs(is_even, Sp2),
+          catch(( theorem_samples(Rt2, Sp2, [function(is_even), i64_range(5, 1)], _), E = none ),
+                error(E0, _), E = E0),
+          E == domain_error(i64_range, 5-1) )),
     % Each wrong theorem is caught. Without the negsuc case, a negative n
     % gives the start state, which is is_even's true but is_odd's false, so
     % that mutant shows only on is_even.
@@ -603,7 +617,7 @@ test_flip_theorem_samples :-
         check_fmt('Rattle: sampling catches the wrong theorem ~w on ~w/1', [M, Fn],
             ( golden_rt(is_even, Rt), golden_specs(is_even, Sp),
               theorem_samples(Rt, Sp, [function(Fn), mutate(M)], R),
-              R = samples(_, Ms),
+              R = samples(_, Ms, _),
               memberchk(mismatch(K, _, _), Ms) ))).
 
 test_flip_rewrite_mutants :-
@@ -637,6 +651,26 @@ test_flip_rewrite_mutants :-
         ["let mut at_is_even: bool = true;\n    for _ in 1..=n {\n        at_is_even = !at_is_even;\n    }\n    0 <= n && at_is_even"-
          "0 <= n"], [], [],
         rewrite(not_shown(does_not_apply(t1, _)), [])),
+    % dot's review of 449d76a: R5 takes exactly one i64 parameter and no
+    % requires; the specs need one signature per definition.
+    flip_expect(is_even, 'T5 does not apply to a second parameter',
+        ["pub fn is_even(n: i64) -> bool"-"pub fn is_even(n: i64, m: i64) -> bool"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [flip_signature(fn)])), [])),
+    flip_expect(is_even, 'T5 does not apply to a duplicate parameter',
+        ["pub fn is_even(n: i64) -> bool"-"pub fn is_even(n: i64, n: i64) -> bool"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [flip_signature(fn)|_])), [])),
+    flip_expect(is_even, 'T5 does not apply to a function with a requires',
+        ["    ensures { result ≡ specs.EvenSpec n }"-"    requires { pos 0 ≤ℤ n }\n    ensures { result ≡ specs.EvenSpec n }"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [flip_signature(fn)])), [])),
+    flip_expect(is_even, 'T6 does not apply when EvenSpec has two signatures',
+        [], ["pub EvenSpec : ℤ → Bool\n"-"pub EvenSpec : ℤ → Bool\npub EvenSpec : ℤ → ℤ\n"], [],
+        rewrite(not_shown(does_not_apply(t6, [def_signatures_match])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when EvenSpec has the same signature twice',
+        [], ["pub EvenSpec : ℤ → Bool\n"-"pub EvenSpec : ℤ → Bool\npub EvenSpec : ℤ → Bool\n"], [],
+        rewrite(not_shown(does_not_apply(t6, [def_signatures_match])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when EvenNat is defined twice',
+        [], ["  EvenNat (suc k) = OddNat k\n"-"  EvenNat (suc k) = OddNat k\n  EvenNat zero = true\n  EvenNat (suc k) = OddNat k\n"], [],
+        rewrite(not_shown(does_not_apply(t6, [mutual_pair_def])), [t5(_)])),
     % The specs.
     flip_expect(is_even, 'does not match an ensures that names the other definition',
         ["ensures { result ≡ specs.EvenSpec n }"-"ensures { result ≡ specs.OddSpec n }"], [], [],
@@ -752,6 +786,18 @@ test(syntax_refusal_exits_1) :-
     syntax_outcome('f.rt', refused(1, 12), C, _),
     assertion(C == 1).
 
+test(worst_code) :-
+    worst_code([0, 2, 0], C1), assertion(C1 == 2),
+    worst_code([2, 1, 0], C2), assertion(C2 == 1),
+    worst_code([0, 0], C3), assertion(C3 == 0).
+
+test(flip_samples_print_range) :-
+    sample_outcome(samples(stats(12, 12), [], sampled(range(-3, 5), edges([-3, 0, 5]))), Code, [Line]),
+    assertion(Code == 0),
+    assertion(sub_string(Line, _, _, _, "n in -3..5 (edges -3, 0, 5)")),
+    sample_outcome(samples(stats(12, 12), [mismatch(t5, [1], x)], sampled(range(-3, 5), edges([]))), C2, _),
+    assertion(C2 == 1).
+
 test(checker_error_exits_1) :-
     rewrite_outcome(checker_error(conflict(fits_resolved)), C, _),
     assertion(C == 1).
@@ -802,7 +848,29 @@ test(two_functions_matched) :-
     assertion(length(Lines, 5)),
     forall(nth1(I, ["is_even: matched: ", "is_even: samples: no mismatch on ",
                     "is_odd: matched: ", "is_odd: samples: no mismatch on "], Start),
-           ( nth1(I, Lines, L), assertion(sub_string(L, 0, _, _, Start)) )).
+           ( nth1(I, Lines, L), assertion(sub_string(L, 0, _, _, Start)) )),
+    % The sampled range is printed (dot's review of 449d76a).
+    nth1(2, Lines, L2),
+    assertion(sub_string(L2, _, _, _, "n in -9223372036854775808..999")).
+
+% The worst result decides the exit: is_odd's loop from 0 is not shown (2)
+% while is_even matches (0). (A sampled mismatch, exit 1, comes only from a
+% wrong theorem, a test option the command doesn't offer: worst_code/2 is
+% pinned below.)
+test(two_functions_worst_exit,
+     [setup(tmp_file_stream(text, F, S)), cleanup(delete_file(F))]) :-
+    golden_rt(is_even, Rt0),
+    edit("let mut at_is_even: bool = false;\n    for _ in 1..=n"-
+         "let mut at_is_even: bool = false;\n    for _ in 0..=n", Rt0, Rt),
+    set_stream(S, encoding(utf8)), write(S, Rt), close(S),
+    repo_root(Root), fixture(is_even, '_specs.antt', Sp),
+    run_command(Root, [F, Sp], Code, Out),
+    assertion(Code == 2),
+    split_string(Out, "\n", "", Lines),
+    assertion(length(Lines, 3)),
+    Lines = [L1, L2|_],
+    assertion(sub_string(L1, 0, _, _, "is_even: matched: ")),
+    assertion(sub_string(L2, 0, _, _, "is_odd: not shown: ")).
 
 test(unsupported_not_shown) :-
     run_fixture([], factorial, Code, Out),

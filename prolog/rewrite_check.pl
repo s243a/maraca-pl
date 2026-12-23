@@ -99,6 +99,7 @@
 :- use_module(library(option)).
 :- use_module(library(random)).
 :- use_module(contract_search, [rt_function/2, rt_function/3, run_function/4, eval_contract/5,
+                                i64_range_option/2,
                                 antt_term/2, specs_defs/2, rt_imports/2,
                                 specs_imports/2, specs_signatures/2]).
 
@@ -207,7 +208,7 @@ side_conditions(t3, [requires_is_fits_fold, fits_resolved, operators_resolved,
                      step_is_one_checked_op]).
 side_conditions(compare(left), [ensures_is_result_equation, foldl_resolved, prelude_names_unshadowed]).
 side_conditions(compare(right), [ensures_is_result_equation, foldr_resolved, prelude_names_unshadowed]).
-side_conditions(t5, [loop_shape(flip_loop), names_distinct(flip), init_bool_literal(state),
+side_conditions(t5, [loop_shape(flip_loop), flip_signature(fn), names_distinct(flip), init_bool_literal(state),
                      flip_range(loop), flip_step(loop), no_exit(loop), result_guard(flip)]).
 side_conditions(t6, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
                      mutual_pair_def, bool_resolved, ctors_resolved, def_signatures_match,
@@ -535,8 +536,12 @@ ensures_rhs(bin(equiv, n(result), Rhs), Rhs).
 %  its known_false. Parts = flip(f(N, S, B, C)): the range's parameter, the
 %  state, its start and the base of the ensures' mutual pair (none where not
 %  known).
-flip_extract(fn(_, Params, _, Ens, Body), SpecsText, Specs, Facts, flip(f(N, S, B, C))) :-
+%  R5 is narrow: the function takes exactly one i64 parameter and has no
+%  requires (flip_signature(fn)), since T5 and its sampling read the result
+%  for that one n (dot's review of 449d76a).
+flip_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts, flip(f(N, S, B, C))) :-
     Body = [let(S, M, bool, Init), range_for(X, Lo, Hi, LoopBody), tail(Tail)],
+    fact_if(( Params = [param(_, i64)], Req == none ), flip_signature(fn), F0),
     findall(PN, member(param(PN, _), Params), PNames),
     fact_if(( \+ memberchk(S, PNames), S \== X ), names_distinct(flip), F1),
     (   M == mut, Init = bool(B0) -> B = B0, F2 = init_bool_literal(state)
@@ -548,7 +553,7 @@ flip_extract(fn(_, Params, _, Ens, Body), SpecsText, Specs, Facts, flip(f(N, S, 
     fact_if(( N \== none, Tail == and(le(int(0), var(N)), var(S)) ), result_guard(flip), F5),
     flip_compare_facts(Params, N, Ens, SpecsText, Specs, C, F6),
     append([[loop_shape(flip_loop), known_false(loop_shape(left_fold)),
-             known_false(loop_shape(right_fold)), F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
+             known_false(loop_shape(right_fold)), F0, F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
 
 % T6's facts: the ensures is `result ≡ specs.P n` with n the loop's
 % parameter; P splits n by sign into PN and false; PN and a QN are a mutual
@@ -641,15 +646,19 @@ flip_imports_facts(Imports, Specs, Facts) :-
                  ) ),
             Facts).
 
-%  P : ℤ → Bool, and PN, QN : ℕ → Bool. A missing signature is unknown.
+%  P : ℤ → Bool, and PN, QN : ℕ → Bool. A missing signature is unknown; a
+%  name with two signatures doesn't apply, even when they agree, as the
+%  checker reads one declaration per name (dot's review of 449d76a).
 flip_signature_facts(_, [], []) :- !.
 flip_signature_facts(SpecsText, Defs, Facts) :-
     specs_signatures(SpecsText, Sigs),
     findall(V, ( member(D-Dom, Defs),
-                 (   memberchk(sig(D, Ty), Sigs)
+                 findall(Ty, member(sig(D, Ty), Sigs), Tys),
+                 (   Tys == [] -> V = missing
+                 ;   Tys = [Ty]
                  ->  dom_name(Dom, DN),
                      ( Ty == [name(DN), rw('→'), name('Bool')] -> V = true ; V = false )
-                 ;   V = missing
+                 ;   V = false
                  ) ),
             Vs),
     (   memberchk(false, Vs) -> Facts = [known_false(def_signatures_match)]
@@ -759,9 +768,14 @@ debruijn(T0, S, T) :- T0 =.. [F|As0], maplist({S}/[A0,A]>>debruijn(A0, S, A), As
 %  the specs' value (the ensures with T6's case split as the result) must
 %  hold; kinds t5 and t6. The code's loop runs n times, so n is drawn from
 %  i64_range(Lo, Hi) (default i64::MIN..999, under the search's loop fuel of
-%  1000). Mutants: t5_no_sign_split (the case split without its negsuc case,
-%  so a negative n gives B), t5_off_by_one (k + 1 flips) and t6_other_base
-%  (the pair's other base). Options also take function(Name).
+%  1000; checked as the search checks it), and the report says so:
+%  samples(Stats, Mismatches, sampled(range(Lo, Hi), edges(Ns))), Ns the
+%  edge values sampled before the random ones. An n whose loop runs past the
+%  fuel is inconclusive, not a mismatch: the report is then
+%  not_in_fragment(loop_out_of_fuel). Mutants: t5_no_sign_split (the case
+%  split without its negsuc case, so a negative n gives B), t5_off_by_one
+%  (k + 1 flips) and t6_other_base (the pair's other base). Options also
+%  take function(Name).
 theorem_samples(RtText, SpecsText, Options, Report) :-
     catch(theorem_samples_(RtText, SpecsText, Options, Report0),
           Error, error_report(Error, Report0)),
@@ -820,9 +834,13 @@ flip_samples(Fn, Specs, Facts, flip(f(N, _, B, C)), Options, Report) :-
     ->  option(mutate(Mutate), Options, none),
         option(runs(Runs), Options, 2000),
         option(seed(Seed), Options, 1),
-        (   memberchk(i64_range(Lo, Hi), Options) -> true ; Lo = -9223372036854775808, Hi = 999 ),
+        (   memberchk(i64_range(_, _), Options) -> Opts1 = Options
+        ;   Opts1 = [i64_range(-9223372036854775808, 999)|Options]
+        ),
+        i64_range_option(Opts1, range(Lo, Hi)),
         set_random(seed(Seed)),
-        findall(V, ( member(V, [-9223372036854775808, -2, -1, 0, 1, 2, 3, Lo, Hi]),
+        Lo1 is Lo + 1, Hi1 is Hi - 1,
+        findall(V, ( member(V, [Lo, Lo1, -2, -1, 0, 1, 2, 3, Hi1, Hi]),
                      V >= Lo, V =< Hi ), Edge0),
         sort(Edge0, Edge),
         findall(V, ( between(1, Runs, _), random_in(Lo, Hi, V) ), Random),
@@ -830,7 +848,7 @@ flip_samples(Fn, Specs, Facts, flip(f(N, _, B, C)), Options, Report) :-
         foldl(flip_sample_one(Specs, Fn, B, C, Mutate), Ns, s(0, 0, []), s(Count, H, Found0)),
         reverse(Found0, Found),
         first_mismatch_per_kind(Found, Firsts),
-        Report = samples(stats(Count, H), Firsts)
+        Report = samples(stats(Count, H), Firsts, sampled(range(Lo, Hi), edges(Edge)))
     ;   R5 \== ok -> Report = rewrite(not_shown(R5), [])
     ;   R6 \== ok -> Report = rewrite(not_shown(R6), [])
     ;   Report = checker_error(facts_without_shape(t5))
@@ -846,6 +864,10 @@ random_in(Lo, Hi, V) :-
 flip_sample_one(Specs, Fn, B, C, Mutate, N, s(K0, H0, F0), s(K, H, F)) :-
     K is K0 + 1, H is H0 + 1,                    % no requires: it holds
     run_function(Fn, [N], [], Code),
+    (   Code = no_result(_)                      % past the loop fuel: inconclusive
+    ->  throw(rattle_fragment(not_in_fragment(loop_out_of_fuel)))
+    ;   true
+    ),
     int_cases_value(N, B, Mutate, V5),
     (   Code == returned(V5) -> F1 = F0 ; F1 = [mismatch(t5, [N], code(Code, cases(V5)))|F0] ),
     (   Mutate == t6_other_base -> other_bool(C, C1) ; C1 = C ),

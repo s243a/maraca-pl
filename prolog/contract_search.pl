@@ -106,7 +106,7 @@
     rt_function/3,              % +RtText, +Name, -Fn (one function of several)
     rt_functions/2,             % +RtText, -Fns
     classify_input/6,           % +RtText, +SpecsText, :Source, +Args, +Options, -Verdict
-    i64_range_value/3,          % +Options, +Candidate, -InRange (the i64_range option)
+    i64_range_option/2,         % +Options, -range(Lo, Hi) (checked; whole i64 by default)
     rt_imports/2,               % +RtText, -Imports (the ghost imports, parsed)
     run_function/4,             % +Fn, +Args, +Env0, -Outcome
     eval_contract/5,            % +Specs, +Fn, +Args, +Which, -Holds
@@ -184,6 +184,8 @@ option_function(RtText, Options, Fn) :-
     ;   rt_function(RtText, Fn)
     ).
 
+%% i64_range_option(+Options, -range(Lo, Hi)): the i64_range option, checked
+%  (integers, Lo =< Hi, both in i64; else domain_error(i64_range, Lo-Hi)).
 i64_range_option(Options, range(Lo, Hi)) :-
     i64_min(Min), i64_max(Max),
     (   memberchk(i64_range(Lo, Hi), Options) -> true ; Lo = Min, Hi = Max ),
@@ -191,12 +193,6 @@ i64_range_option(Options, range(Lo, Hi)) :-
     ->  true
     ;   throw(error(domain_error(i64_range, Lo-Hi), context(contract_search/5, _)))
     ).
-
-%% i64_range_value(+Options, +V, -InRange): InRange is true when V is in the
-%  range the i64_range option gives (the whole i64 range by default).
-i64_range_value(Options, V, InRange) :-
-    i64_range_option(Options, range(Lo, Hi)),
-    ( V >= Lo, V =< Hi -> InRange = true ; InRange = false ).
 
 check_present(Required, fn(_, _, Req, Ens, _)) :-
     (   memberchk(requires, Required), Req == none -> throw(rattle_fragment(missing_contract(requires)))
@@ -328,7 +324,11 @@ edge_inputs(Range, Params, Args) :-
 
 edge_value(Range, param(_, i64), V) :-
     Range = range(Lo, Hi),
-    findall(X, ( member(X, [0, 1, -1, 9223372036854775807, -9223372036854775808, Lo, Hi]),
+    i64_min(Min), i64_max(Max),
+    (   Lo == Min, Hi == Max -> Ends = []
+    ;   Lo1 is Lo + 1, Hi1 is Hi - 1, Ends = [Lo, Lo1, Hi1, Hi]
+    ),
+    findall(X, ( member(X, [0, 1, -1, 9223372036854775807, -9223372036854775808|Ends]),
                  X >= Lo, X =< Hi ), Xs0),
     list_to_set(Xs0, Xs),                % in this order, as before the range
     member(V, Xs).

@@ -92,7 +92,8 @@ load_checker(Problems) :-
                             rattle_contract_search:rt_functions/2,
                             rattle_rewrite_check:rewrite_check/4,
                             rattle_rewrite_check:theorem_samples/4,
-                            rewrite_outcome:rewrite_outcome/3]),
+                            rewrite_outcome:rewrite_outcome/3,
+                            rewrite_outcome:worst_code/2]),
                  \+ defined(P) ),
             Missing),
     findall(T, load_problem(T), Reported),
@@ -143,9 +144,7 @@ check_function(Samples, Rt, Specs, Opts, Code) :-
     report(Prefix, Report, RCode),
     samples(Samples, Prefix, Opts, Report, Rt, Specs, RCode, Code).
 
-worst(Codes, 1) :- memberchk(1, Codes), !.
-worst(Codes, 2) :- memberchk(2, Codes), !.
-worst(_, 0).
+worst(Codes, Code) :- rewrite_outcome:worst_code(Codes, Code).
 
 report(Prefix, Report, Code) :-
     rewrite_outcome:rewrite_outcome(Report, Code, Line),
