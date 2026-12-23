@@ -548,6 +548,141 @@ test_rewrite_mutants :-
           rewrite_claim(R, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
 
 %% ============================================================
+%% R5: the flip loop of S2.5's mutual pair (is_even/1, is_odd/1)
+%% ============================================================
+
+% The file has both functions; is_even's comes first, so a one-place edit of
+% a line both share changes is_even's.
+flip_rewrite(Fn, CodeEdits, SpecsEdits, Opts, Report) :-
+    golden_rt(is_even, Code0), golden_specs(is_even, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, [function(Fn)|Opts], Report).
+
+flip_expect(Fn, Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    format(atom(T), 'Rattle: rewrite ~w (~w/1)', [Label, Fn]),
+    check(T,
+        ( flip_rewrite(Fn, CodeEdits, SpecsEdits, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format('  expected ~q,~n  got ~q~n', [Pattern, R]), fail
+          ) )).
+
+flip_cases(B, int_cases(n(n), lam(k, app(app(app(n(iterate), n(not)), n(B)), n(k))), n(false))).
+
+test_flip_rewrite_check :-
+    forall(member(Fn-B, [is_even-true, is_odd-false]),
+        check_fmt('Rattle: rewrite of ~w/1 by T5 and T6 matches its ensures', [Fn],
+            ( flip_rewrite(Fn, [], [], [], R),
+              flip_cases(B, Want),
+              R == rewrite(matched, [t5(Want), t6(Want)]),
+              rewrite_claim(R, "rewrite matched under checker rules; not Rattle-proved") ))),
+    check('Rattle: the two-function file needs function(Name)',
+        ( golden_rt(is_even, Rt), golden_specs(is_even, Sp),
+          rewrite_check(Rt, Sp, [], R),
+          R == not_in_fragment(functions([is_even, is_odd])) )),
+    check('Rattle: function(Name) of a function the file lacks is refused',
+        ( golden_rt(is_even, Rt), golden_specs(is_even, Sp),
+          rewrite_check(Rt, Sp, [function(is_zero)], R2),
+          R2 == not_in_fragment(no_function(is_zero)) )).
+
+test_flip_theorem_samples :-
+    forall(member(Fn, [is_even, is_odd]),
+        check_fmt('Rattle: T5 and T6 agree with the ~w/1 code and specs on sampled inputs', [Fn],
+            ( golden_rt(is_even, Rt), golden_specs(is_even, Sp),
+              theorem_samples(Rt, Sp, [function(Fn), runs(2000), seed(1)], R),
+              (   R = samples(stats(N, N), []), N > 2000
+              ->  format('  ~d sampled inputs~n', [N])
+              ;   format('  ~q~n', [R]), fail
+              ) ))),
+    % Each wrong theorem is caught. Without the negsuc case, a negative n
+    % gives the start state, which is is_even's true but is_odd's false, so
+    % that mutant shows only on is_even.
+    forall(member(Fn-M-K, [is_even-t5_no_sign_split-t5,
+                           is_even-t5_off_by_one-t5, is_odd-t5_off_by_one-t5,
+                           is_even-t6_other_base-t6, is_odd-t6_other_base-t6]),
+        check_fmt('Rattle: sampling catches the wrong theorem ~w on ~w/1', [M, Fn],
+            ( golden_rt(is_even, Rt), golden_specs(is_even, Sp),
+              theorem_samples(Rt, Sp, [function(Fn), mutate(M)], R),
+              R = samples(_, Ms),
+              memberchk(mismatch(K, _, _), Ms) ))).
+
+test_flip_rewrite_mutants :-
+    % The code.
+    flip_expect(is_even, 'does not match when is_even starts in the other state',
+        ["let mut at_is_even: bool = true;"-"let mut at_is_even: bool = false;"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t5(_), t6(_)])),
+    flip_expect(is_even, 'T5 does not apply to a loop over 0..=n',
+        ["for _ in 1..=n"-"for _ in 0..=n"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [flip_range(loop)])), [])),
+    flip_expect(is_even, 'T5 does not apply to a loop that binds its index',
+        ["for _ in 1..=n"-"for i in 1..=n"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [flip_range(loop)])), [])),
+    flip_expect(is_even, 'T5 does not apply to a body that sets the state',
+        ["at_is_even = !at_is_even;"-"at_is_even = true;"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [flip_step(loop)])), [])),
+    flip_expect(is_even, 'T5 does not apply without the guard 0 <= n',
+        ["0 <= n && at_is_even\n}"-"at_is_even\n}"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [result_guard(flip)])), [])),
+    flip_expect(is_even, 'T5 does not apply with the guard 1 <= n',
+        ["0 <= n && at_is_even\n}"-"1 <= n && at_is_even\n}"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [result_guard(flip)])), [])),
+    flip_expect(is_even, 'T5 does not apply to a state that is not mut',
+        ["let mut at_is_even: bool = true;"-"let at_is_even: bool = true;"], [], [],
+        rewrite(not_shown(does_not_apply(t5, [init_bool_literal(state)])), [])),
+    flip_expect(is_even, 'T5 does not apply when the state is named like the parameter',
+        ["let mut at_is_even: bool = true;\n    for _ in 1..=n {\n        at_is_even = !at_is_even;\n    }\n    0 <= n && at_is_even"-
+         "let mut n: bool = true;\n    for _ in 1..=n {\n        n = !n;\n    }\n    0 <= n && n"], [], [],
+        rewrite(not_shown(does_not_apply(t5, _)), [])),
+    flip_expect(is_even, 'is reported against T1 when the body is not the flip loop',
+        ["let mut at_is_even: bool = true;\n    for _ in 1..=n {\n        at_is_even = !at_is_even;\n    }\n    0 <= n && at_is_even"-
+         "0 <= n"], [], [],
+        rewrite(not_shown(does_not_apply(t1, _)), [])),
+    % The specs.
+    flip_expect(is_even, 'does not match an ensures that names the other definition',
+        ["ensures { result ≡ specs.EvenSpec n }"-"ensures { result ≡ specs.OddSpec n }"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t5(_), t6(_)])),
+    flip_expect(is_even, 'T6 does not apply when the ensures does not apply a definition to n',
+        ["ensures { result ≡ specs.EvenSpec n }"-"ensures { result ≡ true }"], [], [],
+        rewrite(not_shown(does_not_apply(t6, [ensures_spec_of_param])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when both bases are true',
+        [], ["OddNat zero = false"-"OddNat zero = true"], [],
+        rewrite(not_shown(does_not_apply(t6, [mutual_pair_def])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when EvenNat calls itself',
+        [], ["EvenNat (suc k) = OddNat k"-"EvenNat (suc k) = EvenNat k"], [],
+        rewrite(not_shown(does_not_apply(t6, [mutual_pair_def])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when a binder hides the other definition',
+        [], ["EvenNat (suc k) = OddNat k"-"EvenNat (suc OddNat) = OddNat OddNat"], [],
+        rewrite(not_shown(does_not_apply(t6, [mutual_pair_def])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when a negative n gives true',
+        [], ["EvenSpec (negsuc _) = false"-"EvenSpec (negsuc _) = true"], [],
+        rewrite(not_shown(does_not_apply(t6, [sign_split_def])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when Bool comes from another module',
+        [], ["from std.Bool use Bool, false, true"-"from std.Bool use false, true\nfrom Other.Bool use Bool"], [],
+        rewrite(not_shown(does_not_apply(t6, [bool_resolved])), [t5(_)])),
+    flip_expect(is_even, 'T6 is unknown when the Bool import is missing',
+        [], ["from std.Bool use Bool, false, true"-"from std.Bool use false, true"], [],
+        rewrite(not_shown(unknown(t6, [bool_resolved])), [t5(_)])),
+    flip_expect(is_even, 'T6 does not apply when EvenSpec has another signature',
+        [], ["pub EvenSpec : ℤ → Bool"-"pub EvenSpec : ℕ → Bool"], [],
+        rewrite(not_shown(does_not_apply(t6, [def_signatures_match])), [t5(_)])),
+    flip_expect(is_even, 'T6 is unknown when OddNat has no signature',
+        [], ["  pub OddNat : ℕ → Bool\n"-""], [],
+        rewrite(not_shown(unknown(t6, [def_signatures_match])), [t5(_)])),
+    check('Rattle: specs that name true without importing it are refused',
+        ( flip_rewrite(is_even, [], ["from std.Bool use Bool, false, true"-"from std.Bool use Bool, false"], [], R),
+          R == not_in_fragment(not_imported(true)) )),
+    % The extractor's facts.
+    flip_expect(is_even, 'T5 is unknown when the extractor misses a fact',
+        [], [], [drop_facts([flip_step(loop)])],
+        rewrite(not_shown(unknown(t5, [flip_step(loop)])), [])),
+    flip_expect(is_even, 'is a checker error when a fact is stated both ways',
+        [], [], [extra_facts([known_false(result_guard(flip))])],
+        checker_error(conflict(result_guard(flip)))),
+    check('Rattle: rewrite claims nothing for a flip mutant it does not match',
+        ( flip_rewrite(is_even, ["for _ in 1..=n"-"for _ in 0..=n"], [], [], R2),
+          rewrite_claim(R2, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
+
+%% ============================================================
 %% plunit
 %% ============================================================
 
@@ -563,6 +698,9 @@ test(right_folds_match)     :- no_failures(test_list_fold_rewrite_check).
 test(right_folds_samples)   :- no_failures(test_list_fold_theorem_samples).
 test(right_folds_mutants)   :- no_failures(test_list_fold_rewrite_mutants).
 test(factorial_not_shown)   :- no_failures(test_factorial_rewrite_claims_nothing).
+test(flip_match)            :- no_failures(test_flip_rewrite_check).
+test(flip_samples)          :- no_failures(test_flip_theorem_samples).
+test(flip_mutants)          :- no_failures(test_flip_rewrite_mutants).
 
 :- end_tests(rewrite_check).
 
@@ -656,6 +794,15 @@ test(samples_after_match) :-
     run_fixture(['--samples'], sub_fold, Code, Out),
     assertion(Code == 0),
     assertion(sub_string(Out, _, _, _, "samples: no mismatch on ")).
+
+test(two_functions_matched) :-
+    run_fixture(['--samples'], is_even, Code, Out),
+    assertion(Code == 0),
+    split_string(Out, "\n", "", Lines),
+    assertion(length(Lines, 5)),
+    forall(nth1(I, ["is_even: matched: ", "is_even: samples: no mismatch on ",
+                    "is_odd: matched: ", "is_odd: samples: no mismatch on "], Start),
+           ( nth1(I, Lines, L), assertion(sub_string(L, 0, _, _, Start)) )).
 
 test(unsupported_not_shown) :-
     run_fixture([], factorial, Code, Out),

@@ -19,17 +19,26 @@
 % read.
 %
 % The fragment
-%   Rattle: `#[...]` attributes; one `pub fn name(p: T, ...) -> i64` with
-%     optional `requires { Term }` and `ensures { Term }`; T is i64 or &[i64];
-%     statements `let [mut] x: i64 = E;`, `x = E;`, `x += E;`, `x -= E;`,
+%   Rattle: one or more `pub fn name(p: T, ...) -> R`, each after its own
+%     `#[...]` attributes, with optional `requires { Term }` and
+%     `ensures { Term }`; T is i64 or &[i64], R is i64 or bool (a file with
+%     more than one function is searched one function at a time, named by
+%     the function(Name) option);
+%     statements `let [mut] x: i64 = E;`, `let [mut] x: bool = E;`,
+%     `x = E;`, `x += E;`, `x -= E;`,
 %     `x *= E;` (only to a `let mut`; parameters and loop variables are
 %     immutable), `for &x in xs { ... }`, `for _ in xs { ... }` over a slice,
 %     the same over `xs.iter().rev()` (the slice from its last item to its
 %     first; kept apart from the slice loop, as rev_for/3),
 %     `for i in E..=E { ... }` and `for _ in E..=E { ... }` over an inclusive
 %     i64 range (empty when the start is past the end), and a tail
-%     expression; E is a name (not `_`), an integer,
-%     `E + E`, `E - E`, `E * E` or `(E)`. i64 arithmetic that overflows
+%     expression; E is a name (not `_`), an integer, `true`, `false`,
+%     `E + E`, `E - E`, `E * E`, `(E)`, and for bool values `!E`,
+%     `E <= E` (two i64 values, not chained) and `E && E` (short-circuit),
+%     with Rust's precedence (`!` binds tightest, then `*`, then `+` and
+%     `-`, then `<=`, then `&&`). A bool is never an operand of arithmetic,
+%     nor an i64 of `!` or `&&`; a tail of the wrong type for the return
+%     type is refused. i64 arithmetic that overflows
 %     panics, as Rattle's `+` on i64 does (panics_only_if not Fits 64).
 %     A run that takes more than 1000 loop iterations is inconclusive, not
 %     a counter-example: under the requires it stops the search with
@@ -39,6 +48,9 @@
 %     (a definition in the crate's specs/Lib.antt), integer literals (one of
 %     2^32 or more, which the lexer gives without its value, is read from
 %     the text; a hex one is refused),
+%     `true` and `false` (std.Bool's constructors, in the .rt prelude; a
+%     specs file that names one must import it from std.Bool, else
+%     not_imported(Name)),
 %     application, `λ x y. t` (a binder may be `_`), `+ℤ` and `-ℤ` (infixl
 %     65), `*ℤ` (infixl 70), `≤ℤ` (infix 50, not associative), `pos n` (the
 %     ℤ literal for a natural number n), `∷`, `[]`, `×` (both hold) and `≡`.
@@ -57,12 +69,18 @@
 %     foldr f z (x ∷ xs) = f x (foldr f z xs), and Fits
 %     (Rattle.core.specs.Numbers.Int: least bits ≤ℤ n × n ≤ℤ greatest bits,
 %     i.e. a signed range).
-%   specs/Lib.antt: `from ... use ...` lines, signatures, and equations
-%     `Name pat ... = Term` with patterns name, `_`, [], (x ∷ rest) (x may be
+%   specs/Lib.antt: `from ... use ...` lines, signatures, equations, and
+%     `mutual` blocks of them (read as if the block were not there); an
+%     equation is `Name pat ... = Term` with patterns name, `_`, [], (x ∷ rest) (x may be
 %     `_`), an integer, `zero`, (suc k), (pos k) or (negsuc k) (k may be
 %     `_`), tried in order. Evaluating a contract may apply definitions at
 %     most 10000 times; past that the search stops with
 %     not_in_fragment(contract_out_of_fuel) rather than guess.
+%
+% Inputs: boundary values and random ones. The option i64_range(Lo, Hi)
+% keeps every i64 input in Lo..Hi, for a function whose loop runs n times:
+% such a contract is then sampled on that range only, and the report says
+% nothing about inputs outside it.
 %
 % A check, for each input whose parameters have the declared types:
 %   requires holds  -> the body must not panic (else panic_under_requires;
@@ -85,6 +103,10 @@
     contract_search/5,          % +RtText, +SpecsText, :Source, +Options, -Report
     classify_input/5,           % +RtText, +SpecsText, :Source, +Args, -Verdict
     rt_function/2,              % +RtText, -fn(Name, Params, Requires, Ensures, Body)
+    rt_function/3,              % +RtText, +Name, -Fn (one function of several)
+    rt_functions/2,             % +RtText, -Fns
+    classify_input/6,           % +RtText, +SpecsText, :Source, +Args, +Options, -Verdict
+    i64_range_value/3,          % +Options, +Candidate, -InRange (the i64_range option)
     rt_imports/2,               % +RtText, -Imports (the ghost imports, parsed)
     run_function/4,             % +Fn, +Args, +Env0, -Outcome
     eval_contract/5,            % +Specs, +Fn, +Args, +Which, -Holds
@@ -100,7 +122,8 @@
 :- use_module(library(option)).
 :- use_module(library(random)).
 
-:- meta_predicate contract_search(+, +, 2, +, -), classify_input(+, +, 2, +, -).
+:- meta_predicate contract_search(+, +, 2, +, -), classify_input(+, +, 2, +, -),
+                  classify_input(+, +, 2, +, +, -).
 
 % The lexer is required: without it no AnTT can be read, and that is a setup
 % failure, not text outside the fragment.
@@ -121,7 +144,10 @@ fragment_error(What) :- throw(rattle_fragment(not_in_fragment(What))).
 %  Options: runs(N) random inputs (default 2000), seed(S) for the random
 %  generator (default 1), max_len(L) for lists (default 6), require(Which),
 %  the contracts the function must have (default [requires, ensures]; a
-%  missing one gives missing_contract(Which)).
+%  missing one gives missing_contract(Which)), function(Name), the function
+%  to search in a file that has several (a file with one needs none), and
+%  i64_range(Lo, Hi), the range every i64 input is drawn from (default the
+%  whole i64 range).
 %  Report is report(Stats, CounterExamples) or not_in_fragment(What).
 %  Stats = stats(Checked, RequiresHeld, RequiresRefused, RequiresStronger);
 %  each counter-example is cex(Kind, Args, Detail).
@@ -130,7 +156,7 @@ contract_search(RtText, SpecsText, Source, Options, Report) :-
           rattle_fragment(R), Report = R).
 
 contract_search_(RtText, SpecsText, Source, Options, report(Stats, Cexs)) :-
-    rt_function(RtText, Fn),
+    option_function(RtText, Options, Fn),
     check_contract_imports(RtText, Fn),
     option(require(Required), Options, [requires, ensures]),
     check_present(Required, Fn),
@@ -140,14 +166,37 @@ contract_search_(RtText, SpecsText, Source, Options, report(Stats, Cexs)) :-
     option(seed(Seed), Options, 1),
     option(max_len(MaxLen), Options, 6),
     set_random(seed(Seed)),
-    findall(Args, edge_inputs(Params, Args), Edge),
-    findall(Args, ( between(1, Runs, _), random_args(Params, MaxLen, Args) ), Random),
+    i64_range_option(Options, Range),
+    findall(Args, edge_inputs(Range, Params, Args), Edge),
+    findall(Args, ( between(1, Runs, _), random_args(Range, Params, MaxLen, Args) ), Random),
     append(Edge, Random, Inputs),
     foldl(check_one(Specs, Fn, Source), Inputs, s(0,0,0,0,[]), s(N, H, R, S, Found0)),
     Stats = stats(N, H, R, S),
     reverse(Found0, Found1),
     first_per_kind(Found1, Firsts),
-    maplist(shrink(Specs, Fn, Source), Firsts, Cexs).
+    maplist(shrink(Range, Specs, Fn, Source), Firsts, Cexs).
+
+% The function to search: the one named by function(Name), else the file's
+% only function.
+option_function(RtText, Options, Fn) :-
+    (   option(function(Name), Options)
+    ->  rt_function(RtText, Name, Fn)
+    ;   rt_function(RtText, Fn)
+    ).
+
+i64_range_option(Options, range(Lo, Hi)) :-
+    i64_min(Min), i64_max(Max),
+    (   memberchk(i64_range(Lo, Hi), Options) -> true ; Lo = Min, Hi = Max ),
+    (   integer(Lo), integer(Hi), Min =< Lo, Lo =< Hi, Hi =< Max
+    ->  true
+    ;   throw(error(domain_error(i64_range, Lo-Hi), context(contract_search/5, _)))
+    ).
+
+%% i64_range_value(+Options, +V, -InRange): InRange is true when V is in the
+%  range the i64_range option gives (the whole i64 range by default).
+i64_range_value(Options, V, InRange) :-
+    i64_range_option(Options, range(Lo, Hi)),
+    ( V >= Lo, V =< Hi -> InRange = true ; InRange = false ).
 
 check_present(Required, fn(_, _, Req, Ens, _)) :-
     (   memberchk(requires, Required), Req == none -> throw(rattle_fragment(missing_contract(requires)))
@@ -160,7 +209,12 @@ check_present(Required, fn(_, _, Req, Ens, _)) :-
 %  refused(stronger), refused(panics), refused(no_result), or
 %  not_in_fragment(What).
 classify_input(RtText, SpecsText, Source, Args, Verdict) :-
-    catch(( rt_function(RtText, Fn),
+    classify_input(RtText, SpecsText, Source, Args, [], Verdict).
+
+%% classify_input(+RtText, +SpecsText, :Source, +Args, +Options, -Verdict)
+%  As classify_input/5; Options may name the function, function(Name).
+classify_input(RtText, SpecsText, Source, Args, Options, Verdict) :-
+    catch(( option_function(RtText, Options, Fn),
             check_contract_imports(RtText, Fn),
             specs_defs(SpecsText, Specs),
             classify(Specs, Fn, Source, Args, Verdict) ),
@@ -231,12 +285,16 @@ exclude_kind(K, [C|Cs], Out) :-
     exclude_kind(K, Cs, Out1).
 
 %% shrink(+Specs, +Fn, :Source, +Cex0, -Cex): greedy, keeps the kind.
-shrink(Specs, Fn, Source, cex(K, Args0, D0), Cex) :-
+shrink(Range, Specs, Fn, Source, cex(K, Args0, D0), Cex) :-
     (   smaller(Args0, Args1),
+        args_in_range(Range, Args1),
         classify(Specs, Fn, Source, Args1, held(cex(K, D1)))
-    ->  shrink(Specs, Fn, Source, cex(K, Args1, D1), Cex)
+    ->  shrink(Range, Specs, Fn, Source, cex(K, Args1, D1), Cex)
     ;   Cex = cex(K, Args0, D0)
     ).
+
+args_in_range(range(Lo, Hi), Args) :-
+    forall(( member(A, Args), integer(A) ), ( A >= Lo, A =< Hi )).
 
 % One step smaller: drop a list element, or move one integer toward 0.
 smaller(Args0, Args) :-
@@ -263,22 +321,43 @@ boundary(V) :-
     member(V, [0, 1, -1, 2, -2, Max, Min, Max1, Min1, Half, NHalf]).
 
 % Every combination of small lists and seeds from a few boundary values.
-edge_inputs(Params, Args) :-
-    maplist(edge_value, Params, Args).
+% With an i64 range, the boundary values outside it are left out and the
+% range's own ends are added.
+edge_inputs(Range, Params, Args) :-
+    maplist(edge_value(Range), Params, Args).
 
-edge_value(param(_, i64), V) :- member(V, [0, 1, -1, 9223372036854775807, -9223372036854775808]).
-edge_value(param(_, slice(i64)), L) :-
+edge_value(Range, param(_, i64), V) :-
+    Range = range(Lo, Hi),
+    findall(X, ( member(X, [0, 1, -1, 9223372036854775807, -9223372036854775808, Lo, Hi]),
+                 X >= Lo, X =< Hi ), Xs0),
+    list_to_set(Xs0, Xs),                % in this order, as before the range
+    member(V, Xs).
+edge_value(_, param(_, slice(i64)), L) :-
     member(L, [[], [1], [-1], [1,-1], [-1,1], [9223372036854775807],
                [-9223372036854775808], [9223372036854775807, -9223372036854775808]]).
 
-random_args(Params, MaxLen, Args) :-
-    maplist(random_value(MaxLen), Params, Args).
+random_args(Range, Params, MaxLen, Args) :-
+    maplist(random_value(Range, MaxLen), Params, Args).
 
-random_value(_, param(_, i64), V) :- random_i64(V).
-random_value(MaxLen, param(_, slice(i64)), L) :-
+random_value(range(Lo, Hi), _, param(_, i64), V) :- random_i64_in(Lo, Hi, V).
+random_value(_, MaxLen, param(_, slice(i64)), L) :-
     random_between(0, MaxLen, N),
     length(L, N),
     maplist(random_i64, L).
+
+% An i64 in Lo..Hi: a boundary value in the range, a small one, or any.
+random_i64_in(Lo, Hi, V) :-
+    i64_min(Min), i64_max(Max),
+    (   Lo == Min, Hi == Max
+    ->  random_i64(V)
+    ;   random_between(1, 10, K),
+        findall(B, ( ( boundary(B) ; member(B, [Lo, Hi]) ), B >= Lo, B =< Hi ), Bs),
+        SLo is max(Lo, -100), SHi is min(Hi, 100),
+        (   K =< 3, Bs \== [] -> random_member(V, Bs)
+        ;   K =< 7, SLo =< SHi -> random_between(SLo, SHi, V)
+        ;   random_between(Lo, Hi, V)
+        )
+    ).
 
 random_i64(V) :-
     random_between(1, 10, K),
@@ -293,17 +372,41 @@ random_i64(V) :-
 %% ============================================================
 
 %% rt_function(+RtText, -fn(Name, Params, Requires, Ensures, Body))
-%  Requires and Ensures are AnTT term text, or none.
-rt_function(Text, Fn) :- rt_parse(Text, _, Fn).
+%  Requires and Ensures are AnTT term text, or none. The file must have one
+%  function; a file with several gives not_in_fragment(functions(Names)), and
+%  one function is read by name with rt_function/3.
+rt_function(Text, Fn) :-
+    rt_functions(Text, Fns),
+    (   Fns = [Fn] -> true
+    ;   findall(N, member(fn(N, _, _, _, _), Fns), Ns),
+        fragment_error(functions(Ns))
+    ).
+
+%% rt_function(+RtText, +Name, -Fn): the function named Name.
+rt_function(Text, Name, Fn) :-
+    rt_functions(Text, Fns),
+    (   memberchk(fn(Name, _, _, _, _), Fns)
+    ->  Fn = fn(Name, _, _, _, _), memberchk(Fn, Fns)
+    ;   fragment_error(no_function(Name))
+    ).
+
+%% rt_functions(+RtText, -Fns): every function, in file order. Two with one
+%  name are refused.
+rt_functions(Text, Fns) :-
+    rt_parse(Text, _, Fns),
+    findall(N, member(fn(N, _, _, _, _), Fns), Ns),
+    (   msort(Ns, S), sort(Ns, S) -> true
+    ;   fragment_error(duplicate_function)
+    ).
 
 %% rt_imports(+RtText, -Imports): the ghost imports, as import(Module, Name),
 %  read by the same parse as the function (comments stripped first).
 rt_imports(Text, Imports) :- rt_parse(Text, Imports, _).
 
-rt_parse(Text, Imports, Fn) :-
+rt_parse(Text, Imports, Fns) :-
     ( string(Text) -> string_codes(Text, Cs0) ; atom_codes(Text, Cs0) ),
     strip_line_comments(Cs0, Cs),
-    (   phrase(rt_file(Imports, Fn), Cs)
+    (   phrase(rt_file(Imports, Fns), Cs)
     ->  true
     ;   fragment_error(rt_file)
     ).
@@ -313,7 +416,10 @@ strip_line_comments([0'/, 0'/|Cs], Out) :- !,
     ( append(_, [0'\n|Rest], Cs) -> Out = [0'\n|Out1], strip_line_comments(Rest, Out1) ; Out = [] ).
 strip_line_comments([C|Cs], [C|Out]) :- strip_line_comments(Cs, Out).
 
-rt_file(Imports, Fn) --> ws, ghosts(Imports), attrs, rt_fn(Fn), ws.
+rt_file(Imports, [Fn|Fns]) --> ws, ghosts(Imports), attrs, rt_fn(Fn), ws, rt_fns(Fns).
+
+rt_fns([Fn|Fns]) --> attrs, rt_fn(Fn), !, ws, rt_fns(Fns).
+rt_fns([]) --> [].
 
 % `ghost { from std.List use foldl };` and the same for foldr - only those
 % imports are understood.
@@ -333,9 +439,36 @@ attr_name(N) --> ident(N), { memberchk(N, [partial]) -> true ; fragment_error(at
 rt_fn(fn(Name, Params, Req, Ens, Body)) -->
     ( "pub", ws1 -> [] ; [] ),
     "fn", ws1, ident(Name), ws, "(", ws, params(Params), ws, ")", ws,
-    "->", ws, rt_type(Ret), { Ret == i64 -> true ; fragment_error(return_type(Ret)) }, ws,
+    "->", ws, ret_type(Ret), ws,
     contract(requires, Req), contract(ensures, Ens),
-    "{", ws, stmts(Body), ws, "}".
+    "{", ws, stmts(Body), ws, "}",
+    { check_tail_type(Params, Ret, Body) }.
+
+ret_type(i64) --> "i64", \+ id_char, !.
+ret_type(bool) --> "bool", \+ id_char, !.
+ret_type(_) --> rt_type(T), { fragment_error(return_type(T)) }.
+
+% The type of the tail expression, where the reader can tell it, must be the
+% return type: a bool function can't return an i64, nor the other way.
+check_tail_type(Params, Ret, Body) :-
+    findall(N-T, member(param(N, T), Params), Env0),
+    (   tail_type(Body, Env0, T), T \== unknown, T \== Ret
+    ->  fragment_error(return_type_mismatch(Ret, T))
+    ;   true
+    ).
+
+tail_type([tail(E)], Env, T) :- !, expr_type(E, Env, T).
+tail_type([let(N, _, _)|Ss], Env, T) :- !, tail_type(Ss, [N-i64|Env], T).
+tail_type([let(N, _, Ty, _)|Ss], Env, T) :- !, tail_type(Ss, [N-Ty|Env], T).
+tail_type([_|Ss], Env, T) :- tail_type(Ss, Env, T).
+
+expr_type(int(_), _, i64).
+expr_type(bool(_), _, bool).
+expr_type(var(N), Env, T) :- ( memberchk(N-T0, Env) -> T = T0 ; T = unknown ).
+expr_type(op(_, _, _), _, i64).
+expr_type(not(_), _, bool).
+expr_type(le(_, _), _, bool).
+expr_type(and(_, _), _, bool).
 
 contract(Word, Text) -->
     { atom_codes(Word, Ws) }, Ws, ws, "{", !, balanced(Cs), "}", ws,
@@ -358,10 +491,18 @@ rt_type(_) --> { fragment_error(type) }.
 stmts([S|Ss]) --> stmt(S), !, ws, ( { S = tail(_) } -> { Ss = [] } ; stmts(Ss) ).
 stmts([]) --> [].
 
-stmt(let(N, M, E)) --> "let", ws1, ( "mut", ws1 -> { M = mut } ; { M = imm } ), ident(N), ws, ":", ws, "i64", ws, "=", ws, expr(E), ws, ";".
+stmt(L) --> "let", ws1, ( "mut", ws1 -> { M = mut } ; { M = imm } ), ident(N),
+    { keyword(N) -> fragment_error(keyword(N)) ; true },
+    ws, ":", ws, let_type(T), ws, "=", ws, bexpr(E), ws, ";",
+    { T == i64 -> L = let(N, M, E) ; L = let(N, M, T, E) }.
 stmt(S) --> "for", ws1, for_pat(P), ws1, "in", ws1, for_rest(P, S).
-stmt(assign(N, Op, E)) --> ident(N), { \+ keyword(N) }, ws, assign_op(Op), ws, expr(E), ws, ";".
-stmt(tail(E)) --> expr(E), ws, peek_close.
+stmt(assign(N, Op, E)) --> ident(N), { \+ keyword(N) }, ws, assign_op(Op), ws, bexpr(E), ws, ";".
+stmt(tail(E)) --> bexpr(E), ws, peek_close.
+
+% An i64 let is let(N, M, E), as before bool values were read; a bool let is
+% let(N, M, bool, E).
+let_type(i64) --> "i64", \+ id_char, !.
+let_type(bool) --> "bool", \+ id_char, !.
 
 peek_close, "}" --> "}".
 
@@ -400,7 +541,19 @@ assign_op(sub) --> "-=".
 assign_op(mul) --> "*=".
 assign_op(set) --> "=", \+ "=".
 
-keyword(K) :- memberchk(K, [let, for, in, mut, fn, pub, while, loop, if, else, match, return]).
+keyword(K) :- memberchk(K, [let, for, in, mut, fn, pub, while, loop, if, else, match, return, true, false]).
+
+% bexpr is a whole expression: `&&` over comparisons over sums. A range's
+% ends are sums (expr), as `..=` takes them.
+bexpr(E) --> cmp_expr(C), bexpr_rest(C, E).
+bexpr_rest(L, E) --> ws, "&&", !, ws, cmp_expr(R), bexpr_rest(and(L, R), E).
+bexpr_rest(E, E) --> [].
+cmp_expr(E) --> expr(L),
+    (   ws, "<=", \+ "="
+    ->  ws, expr(R), { E = le(L, R) },
+        ( ws, "<=" -> { fragment_error(chained_comparison) } ; [] )
+    ;   { E = L }
+    ).
 
 expr(E) --> term(T), expr_rest(T, E).
 expr_rest(L, E) --> ws, "+", \+ "=", !, ws, term(R), expr_rest(op(add, L, R), E).
@@ -410,7 +563,10 @@ term(T) --> factor(F), term_rest(F, T).
 term_rest(L, T) --> ws, "*", \+ "=", !, ws, factor(R), term_rest(op(mul, L, R), T).
 term_rest(T, T) --> [].
 factor(int(I)) --> digits(Ds), !, { number_codes(I, Ds) }.
-factor(E) --> "(", !, ws, expr(E), ws, ")".
+factor(E) --> "(", !, ws, bexpr(E), ws, ")".
+factor(not(E)) --> "!", \+ "=", !, ws, factor(E).
+factor(bool(true)) --> "true", \+ id_char, !.
+factor(bool(false)) --> "false", \+ id_char, !.
 factor(var(N)) --> ident(N), { keyword(N) -> fragment_error(keyword(N)) ; N == '_' -> fragment_error(wild_in_expression) ; true }.
 
 ident(N) --> [C], { code_type(C, csymf) }, idrest(Cs), { atom_codes(N, [C|Cs]) }.
@@ -458,12 +614,20 @@ run_stmts([S|Ss], Env0, Env, R) :-
     run_stmt(S, Env0, Env1, R1),
     ( R1 = ret(_) -> Env = Env1, R = R1 ; run_stmts(Ss, Env1, Env, R) ).
 
-run_stmt(let(N, M, E), Env, [N=V, mutability(N, M)|Env], none) :- eval_expr(E, Env, V).
+run_stmt(let(N, M, E), Env, [N=V, mutability(N, M)|Env], none) :-
+    eval_expr(E, Env, V),
+    ( integer(V) -> true ; fragment_error(type_error(let(N))) ).
+run_stmt(let(N, M, bool, E), Env, [N=V, mutability(N, M)|Env], none) :-
+    eval_expr(E, Env, V),
+    ( is_bool(V) -> true ; fragment_error(type_error(let(N))) ).
 run_stmt(assign(N, Op, E), Env0, Env, none) :-
     lookup(N, Env0, Old),
     (   memberchk(mutability(N, M), Env0), M == mut -> true ; fragment_error(assign_to_immutable(N)) ),
     eval_expr(E, Env0, V),
-    (   Op == set -> New = V ; i64_op(Op, Old, V, New) ),
+    (   Op == set
+    ->  ( same_kind(Old, V) -> New = V ; fragment_error(type_error(assign(N))) )
+    ;   i64_op(Op, Old, V, New)
+    ),
     set_var(N, New, Env0, Env).
 run_stmt(for(X, Xs, Body), Env0, Env, none) :-
     lookup(Xs, Env0, List),
@@ -501,9 +665,35 @@ run_iteration(X, Body, Item, Env0, Env) :-
     length(Inner, Drop), append(Inner, Env, Env1).
 
 eval_expr(int(I), _, I) :- check_fits(literal, I).
+eval_expr(bool(B), _, B).
 eval_expr(var(N), Env, V) :- lookup(N, Env, V).
 eval_expr(op(Op, L, R), Env, V) :-
     eval_expr(L, Env, A), eval_expr(R, Env, B), i64_op(Op, A, B, V).
+eval_expr(not(E), Env, V) :-
+    eval_expr(E, Env, A),
+    (   A == true -> V = false
+    ;   A == false -> V = true
+    ;   fragment_error(non_bool_operand(not))
+    ).
+eval_expr(le(L, R), Env, V) :-
+    eval_expr(L, Env, A), eval_expr(R, Env, B),
+    (   integer(A), integer(B) -> ( A =< B -> V = true ; V = false )
+    ;   fragment_error(non_integer_operands(le))
+    ).
+% && evaluates its right side only when its left is true, as Rust's does.
+eval_expr(and(L, R), Env, V) :-
+    eval_expr(L, Env, A),
+    (   A == false -> V = false
+    ;   A == true
+    ->  eval_expr(R, Env, B),
+        ( is_bool(B) -> V = B ; fragment_error(non_bool_operand(and)) )
+    ;   fragment_error(non_bool_operand(and))
+    ).
+
+is_bool(V) :- ( V == true ; V == false ), !.
+
+same_kind(A, B) :- integer(A), integer(B), !.
+same_kind(A, B) :- is_bool(A), is_bool(B).
 
 i64_op(add, A, B, V) :- integer(A), integer(B), !, V is A + B, check_fits(add, V).
 i64_op(sub, A, B, V) :- integer(A), integer(B), !, V is A - B, check_fits(sub, V).
@@ -649,10 +839,17 @@ specs_defs(Text, Defs) :-
     findall(N, member(N-_, Eqs), Ns0), sort(Ns0, Ns),
     findall(N-Es, ( member(N, Ns), findall(E, member(N-E, Eqs), Es) ), Defs).
 
+% A `mutual` block (definitions that call each other) is read as its
+% declarations: its layout block is dropped with the others, and the
+% `mutual` word, which opens it, is taken off the block's first declaration.
 split_decls(Toks, Decls) :-
     exclude([K]>>memberchk(K, [vopen, vclose]), Toks, Toks1),
     split_on_vsep(Toks1, Decls0),
-    exclude(==([]), Decls0, Decls).
+    exclude(==([]), Decls0, Decls1),
+    maplist(open_mutual, Decls1, Decls).
+
+open_mutual([rw(mutual)|D], D) :- !, ( D == [] -> fragment_error(empty_mutual) ; true ).
+open_mutual(D, D).
 
 split_on_vsep([], [[]]).
 split_on_vsep([vsep|Ts], [[]|Ds]) :- !, split_on_vsep(Ts, Ds).
@@ -678,6 +875,13 @@ check_specs_names(Eqs, Imports) :-
              member(N, [foldl, foldr]),
              term_names(Body, Ns), memberchk(N, Ns) ),
            (   memberchk('import'('std.List', N), Imports)
+           ->  true
+           ;   fragment_error(not_imported(N))
+           )),
+    forall(( member(_-eq(_, Body), Eqs),
+             member(N, [true, false]),
+             term_names(Body, Ns), memberchk(N, Ns) ),
+           (   memberchk('import'('std.Bool', N), Imports)
            ->  true
            ;   fragment_error(not_imported(N))
            )),
@@ -819,6 +1023,8 @@ builtin(pos, prim(pos, 1, [])).
 builtin(zero, 0).
 builtin(suc, prim(suc, 1, [])).
 builtin(negsuc, prim(negsuc, 1, [])).
+builtin(true, true).
+builtin(false, false).
 
 spec_fuel(10000).
 

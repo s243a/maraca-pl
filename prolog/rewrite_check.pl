@@ -2,7 +2,7 @@
 % SPDX-License-Identifier: Apache-2.0
 % Copyright (c) 2025 John William Creighton (@s243a)
 %
-% rewrite_check.pl - rewrite check for generated Rattle contracts (slices R1, R2)
+% rewrite_check.pl - rewrite check for generated Rattle contracts (slices R1, R2, R5)
 %
 % Design: docs/proposals/RATTLE_REWRITE_PROOFS.md in UnifyWeaver
 % (https://github.com/s243a/UnifyWeaver). This module rewrites the
@@ -41,6 +41,24 @@
 %      is that definition (every running value of the right fold, the base
 %      included, fits in i64), `op?` becomes `opℤ` and the base B becomes
 %      `pos B`.
+% R5 (S2.5's mutual pair, is_even/1 and is_odd/1) covers the flip loop:
+%     let mut s: bool = B; for _ in 1..=n { s = !s; } 0 <= n && s
+% with B `true` or `false` and n an i64 parameter, and two theorems:
+%   T5 flip loop to a case split on n. The range is empty when n < 0 and
+%      runs n times otherwise, and the body only negates s, so the result is
+%      `int_cases n (λ k. iterate k not B) false`: for n = pos k, k flips of
+%      B; for n = negsuc _, false (the guard 0 <= n). Nothing in the loop is
+%      i64 arithmetic, so nothing can panic and no T3 step is needed.
+%      (int_cases and iterate are the checker's notation, not AnTT names.)
+%   T6 mutual pair to the same case split. If the ensures is
+%      `result ≡ specs.P n`, P's resolved definition is
+%          P (pos k) = PN k;  P (negsuc _) = false
+%      and PN and QN are a mutual pair
+%          PN zero = C;  PN (suc k) = QN k;  QN zero = not C;  QN (suc k) = PN k
+%      (C `true` or `false`, the other one written out), then PN k ≡ iterate
+%      k not C for every k, by induction on k together with QN k ≡ iterate
+%      k not (not C), so specs.P n ≡ int_cases n (λ k. iterate k not C) false.
+%   The two sides match when B is C.
 % The rewritten term must equal the `ensures` right-hand side after renaming
 % bound variables. Anything else is "not shown", never "not equivalent": the
 % checker did not establish the claim, either way. It may be a limit of the
@@ -63,7 +81,11 @@
 % The theorems' own statements are also sampled (theorem_samples/4): on
 % boundary and random inputs, T1's checked fold must give the same result or
 % the same panic as running the code, and under the requires T3's ℤ fold must
-% equal it. Sampling a theorem shows it on those inputs only.
+% equal it; T5's case split must equal running the code, and T6's must equal
+% the specs' value. Sampling a theorem shows it on those inputs only.
+%
+% A file with several functions is checked one function at a time, named by
+% the option function(Name).
 
 :- module(rattle_rewrite_check, [
     rewrite_check/4,        % +RtText, +SpecsText, +Options, -Report
@@ -76,7 +98,7 @@
 :- use_module(library(yall)).
 :- use_module(library(option)).
 :- use_module(library(random)).
-:- use_module(contract_search, [rt_function/2, run_function/4, eval_contract/5,
+:- use_module(contract_search, [rt_function/2, rt_function/3, run_function/4, eval_contract/5,
                                 antt_term/2, specs_defs/2, rt_imports/2,
                                 specs_imports/2, specs_signatures/2]).
 
@@ -92,8 +114,10 @@
 %                                    | no_match(Rewritten, Ensures)
 %    checker_error(conflict(Fact))
 %    not_in_fragment(What)
-%  Steps lists the rewrites made: t1(Term) or t2(Term), then t3(Term).
-%  Options (test hooks for the extractor): drop_facts(Fs) removes facts the
+%  Steps lists the rewrites made: t1(Term) or t2(Term), then t3(Term); or
+%  t5(Term), then t6(Term).
+%  Options: function(Name), the function to check in a file that has several;
+%  and test hooks for the extractor: drop_facts(Fs) removes facts the
 %  extractor stated, extra_facts(Fs) adds facts; both default to [].
 rewrite_check(RtText, SpecsText, Options, Report) :-
     catch(rewrite_check_(RtText, SpecsText, Options, Report0),
@@ -105,14 +129,31 @@ error_report(rewrite_checker(E), checker_error(E)) :- !.
 error_report(E, _) :- throw(E).
 
 rewrite_check_(RtText, SpecsText, Options, Report) :-
-    rt_function(RtText, Fn),
+    option_function(RtText, Options, Fn),
     specs_defs(SpecsText, Specs),
-    extract(Fn, RtText, SpecsText, Specs, Facts0, Parts),
+    extract_any(Fn, RtText, SpecsText, Specs, Facts0, Parts),
     option(drop_facts(Drop), Options, []),
     option(extra_facts(Extra), Options, []),
     subtract(Facts0, Drop, Facts1),
     append(Facts1, Extra, Facts),
-    run_theorems(Facts, Parts, Report).
+    (   Parts = flip(_)
+    ->  run_flip_theorems(Facts, Parts, Report)
+    ;   run_theorems(Facts, Parts, Report)
+    ).
+
+option_function(RtText, Options, Fn) :-
+    (   option(function(Name), Options)
+    ->  rt_function(RtText, Name, Fn)
+    ;   rt_function(RtText, Fn)
+    ).
+
+% The flip loop (R5) when the body has its shape, else the folds (R1, R2).
+extract_any(Fn, RtText, SpecsText, Specs, Facts, Parts) :-
+    (   flip_extract(Fn, SpecsText, Specs, Facts0, Parts0)
+    ->  Facts = Facts0, Parts = Parts0
+    ;   extract(Fn, RtText, SpecsText, Specs, Facts1, Parts),
+        Facts = [known_false(loop_shape(flip_loop))|Facts1]
+    ).
 
 % The loop theorem is T1 for a left fold and T2 for a right fold (the loop
 % over xs.iter().rev()); a function with neither shape is reported against T1.
@@ -166,6 +207,11 @@ side_conditions(t3, [requires_is_fits_fold, fits_resolved, operators_resolved,
                      step_is_one_checked_op]).
 side_conditions(compare(left), [ensures_is_result_equation, foldl_resolved, prelude_names_unshadowed]).
 side_conditions(compare(right), [ensures_is_result_equation, foldr_resolved, prelude_names_unshadowed]).
+side_conditions(t5, [loop_shape(flip_loop), names_distinct(flip), init_bool_literal(state),
+                     flip_range(loop), flip_step(loop), no_exit(loop), result_guard(flip)]).
+side_conditions(t6, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
+                     mutual_pair_def, bool_resolved, ctors_resolved, def_signatures_match,
+                     prelude_names_unshadowed]).
 
 loop_conditions([names_distinct(loop), assigns_only(loop, acc), no_exit(loop),
                  one_statement_step(loop), step_reads_allowed(loop),
@@ -480,6 +526,172 @@ dir_fold(right, foldr, foldr_resolved).
 ensures_rhs(bin(equiv, n(result), Rhs), Rhs).
 
 %% ============================================================
+%% R5: the flip loop and its mutual pair (S2.5)
+%% ============================================================
+
+%% flip_extract(+Fn, +SpecsText, +Specs, -Facts, -Parts)
+%  Succeeds when the body is `let ... bool ...; for ... in ..=... { ... } Tail`,
+%  the flip loop's outline; each part of the exact shape is then a fact or
+%  its known_false. Parts = flip(f(N, S, B, C)): the range's parameter, the
+%  state, its start and the base of the ensures' mutual pair (none where not
+%  known).
+flip_extract(fn(_, Params, _, Ens, Body), SpecsText, Specs, Facts, flip(f(N, S, B, C))) :-
+    Body = [let(S, M, bool, Init), range_for(X, Lo, Hi, LoopBody), tail(Tail)],
+    findall(PN, member(param(PN, _), Params), PNames),
+    fact_if(( \+ memberchk(S, PNames), S \== X ), names_distinct(flip), F1),
+    (   M == mut, Init = bool(B0) -> B = B0, F2 = init_bool_literal(state)
+    ;   B = none, F2 = known_false(init_bool_literal(state))
+    ),
+    (   Hi = var(N0), memberchk(param(N0, i64), Params) -> N = N0 ; N = none ),
+    fact_if(( X == '_', Lo == int(1), N \== none ), flip_range(loop), F3),
+    fact_if(LoopBody == [assign(S, set, not(var(S)))], flip_step(loop), F4),
+    fact_if(( N \== none, Tail == and(le(int(0), var(N)), var(S)) ), result_guard(flip), F5),
+    flip_compare_facts(Params, N, Ens, SpecsText, Specs, C, F6),
+    append([[loop_shape(flip_loop), known_false(loop_shape(left_fold)),
+             known_false(loop_shape(right_fold)), F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
+
+% T6's facts: the ensures is `result ≡ specs.P n` with n the loop's
+% parameter; P splits n by sign into PN and false; PN and a QN are a mutual
+% pair with opposite bases; their names resolve to the generated imports.
+flip_compare_facts(Params, N, Ens, SpecsText, Specs, C, Facts) :-
+    (   Ens \== none, antt_term(Ens, EnsT), EnsT = bin(equiv, n(result), Rhs)
+    ->  F1 = ensures_is_result_equation,
+        (   Rhs = app(spec(P0), n(N1)), N1 == N, memberchk(P0-_, Specs)
+        ->  P = P0, F2 = ensures_spec_of_param
+        ;   P = none, F2 = known_false(ensures_spec_of_param)
+        )
+    ;   F1 = known_false(ensures_is_result_equation), P = none,
+        F2 = known_false(ensures_spec_of_param)
+    ),
+    (   P == none
+    ->  F3 = [], F4 = [], Defs = [], C = none      % nothing to match against
+    ;   memberchk(P-PEqs, Specs),
+        (   sign_split(P, PEqs, PN)
+        ->  F3 = [sign_split_def],
+            (   memberchk(PN-PNEqs, Specs), mutual_pair(PN, PNEqs, QN, C0, Specs)
+            ->  F4 = [mutual_pair_def], Defs = [P-z, PN-n, QN-n], C = C0
+            ;   F4 = [known_false(mutual_pair_def)], Defs = [P-z], C = none
+            )
+        ;   F3 = [known_false(sign_split_def)], F4 = [], Defs = [P-z], C = none
+        )
+    ),
+    specs_imports(SpecsText, Imports),
+    flip_imports_facts(Imports, Specs, F5),
+    flip_signature_facts(SpecsText, Defs, F6),
+    findall(Q, member(param(Q, _), Params), PNames),
+    fact_if(\+ memberchk(result, PNames), prelude_names_unshadowed, F7),
+    append([[F1, F2], F3, F4, F5, F6, [F7]], Facts).
+
+%  P (pos k) = PN k;  P (negsuc _) = false, in either order. The binder k may
+%  not hide a name the bodies read (PN, P, false).
+sign_split(P, Eqs, PN) :-
+    msort(Eqs, Sorted),
+    length(Sorted, 2),
+    select(eq([ctor(pos, [K])], PosBody), Sorted, [eq([ctor(negsuc, ['_'])], n(false))]),
+    K \== '_',
+    PosBody = app(Head, n(K1)), K1 == K,
+    def_head(Head, PN), PN \== P,
+    \+ memberchk(K, [PN, P, false, true]), !.
+
+def_head(n(N), N).
+def_head(spec(N), N).
+
+%% mutual_pair(+PN, +PNEqs, -QN, -C, +Specs)
+%  PN zero = C;  PN (suc k) = QN k;  QN zero = C';  QN (suc k) = PN k, with C
+%  and C' the two Bool constructors (true and false, one each), equations in
+%  either order, PN and QN two definitions. Binders may not hide PN, QN,
+%  true or false.
+mutual_pair(PN, PNEqs, QN, C, Specs) :-
+    pair_eqs(PNEqs, C, QN),
+    QN \== PN,
+    memberchk(QN-QNEqs, Specs),
+    pair_eqs(QNEqs, C1, PN1), PN1 == PN,
+    bool_constant(C), bool_constant(C1), C \== C1, !.
+
+pair_eqs(Eqs, C, Next) :-
+    length(Eqs, 2),
+    member(eq([ctor(zero, [])], n(C)), Eqs),
+    member(eq([ctor(suc, [K])], app(Head, n(K1))), Eqs),
+    K \== '_', K1 == K,
+    def_head(Head, Next),
+    \+ memberchk(K, [Next, true, false]).
+
+bool_constant(true).
+bool_constant(false).
+
+% The names T6 reads, each from the module the generated specs import it
+% from; defined locally, or imported from another module, doesn't apply; a
+% missing import is unknown.
+flip_import(bool_resolved, 'std.Bool', 'Bool').
+flip_import(bool_resolved, 'std.Bool', true).
+flip_import(bool_resolved, 'std.Bool', false).
+flip_import(ctors_resolved, 'Prim.Native.Nat', zero).
+flip_import(ctors_resolved, 'Prim.Native.Nat', suc).
+flip_import(ctors_resolved, 'Prim.Native.Nat', 'ℕ').
+flip_import(ctors_resolved, 'RattleIntegers.Integer', pos).
+flip_import(ctors_resolved, 'RattleIntegers.Integer', negsuc).
+flip_import(ctors_resolved, 'RattleIntegers.Integer', 'ℤ').
+
+flip_imports_facts(Imports, Specs, Facts) :-
+    findall(F, ( member(Fact, [bool_resolved, ctors_resolved]),
+                 findall(V, ( flip_import(Fact, M, N), import_value(Imports, Specs, M, N, V) ), Vs),
+                 (   memberchk(false, Vs) -> F = known_false(Fact)
+                 ;   memberchk(missing, Vs) -> fail
+                 ;   F = Fact
+                 ) ),
+            Facts).
+
+%  P : ℤ → Bool, and PN, QN : ℕ → Bool. A missing signature is unknown.
+flip_signature_facts(_, [], []) :- !.
+flip_signature_facts(SpecsText, Defs, Facts) :-
+    specs_signatures(SpecsText, Sigs),
+    findall(V, ( member(D-Dom, Defs),
+                 (   memberchk(sig(D, Ty), Sigs)
+                 ->  dom_name(Dom, DN),
+                     ( Ty == [name(DN), rw('→'), name('Bool')] -> V = true ; V = false )
+                 ;   V = missing
+                 ) ),
+            Vs),
+    (   memberchk(false, Vs) -> Facts = [known_false(def_signatures_match)]
+    ;   memberchk(missing, Vs) -> Facts = []
+    ;   Facts = [def_signatures_match]
+    ).
+
+dom_name(z, 'ℤ').
+dom_name(n, 'ℕ').
+
+%% run_flip_theorems(+Facts, +Parts, -Report)
+%  Facts added by hand (a test hook) can claim a part the code or specs don't
+%  have; that is a checker error, never a match.
+run_flip_theorems(Facts, flip(f(N, _S, B, C)), Report) :-
+    conditions(t5, Facts, R5),
+    (   R5 \== ok
+    ->  Report = rewrite(not_shown(R5), [])
+    ;   ( N == none ; B == none )
+    ->  Report = checker_error(facts_without_shape(t5))
+    ;   t5_term(N, B, T5),
+        conditions(t6, Facts, R6),
+        (   R6 \== ok
+        ->  Report = rewrite(not_shown(R6), [t5(T5)])
+        ;   C == none
+        ->  Report = checker_error(facts_without_shape(t6))
+        ;   t6_term(N, C, T6),
+            Steps = [t5(T5), t6(T6)],
+            (   alpha_equal(T5, T6)
+            ->  Report = rewrite(matched, Steps)
+            ;   Report = rewrite(not_shown(no_match(T5, T6)), Steps)
+            )
+        )
+    ).
+
+%  T5: the loop as int_cases n (λ k. iterate k not B) false. T6 gives the
+%  same form from the specs, with the pair's base C.
+t5_term(N, B, T) :- int_cases_term(N, B, T).
+t6_term(N, C, T) :- int_cases_term(N, C, T).
+
+int_cases_term(N, B, int_cases(n(N), lam(k, app(app(app(n(iterate), n(not)), n(B)), n(k))), n(false))).
+
+%% ============================================================
 %% Rewrites
 %% ============================================================
 
@@ -543,15 +755,28 @@ debruijn(T0, S, T) :- T0 =.. [F|As0], maplist({S}/[A0,A]>>debruijn(A0, S, A), As
 %  t1_right_fold (T1 folding from the right), t2_left_fold (T2 folding from
 %  the left) or t3_ignore_requires (T3 used on every input, not only where
 %  the requires holds). A mismatch's kind is the theorem: t1, t2 or t3.
+%  For the flip loop (R5): T5's case split must equal the code's result, and
+%  the specs' value (the ensures with T6's case split as the result) must
+%  hold; kinds t5 and t6. The code's loop runs n times, so n is drawn from
+%  i64_range(Lo, Hi) (default i64::MIN..999, under the search's loop fuel of
+%  1000). Mutants: t5_no_sign_split (the case split without its negsuc case,
+%  so a negative n gives B), t5_off_by_one (k + 1 flips) and t6_other_base
+%  (the pair's other base). Options also take function(Name).
 theorem_samples(RtText, SpecsText, Options, Report) :-
     catch(theorem_samples_(RtText, SpecsText, Options, Report0),
           Error, error_report(Error, Report0)),
     Report = Report0.
 
 theorem_samples_(RtText, SpecsText, Options, Report) :-
-    rt_function(RtText, Fn),
+    option_function(RtText, Options, Fn),
     specs_defs(SpecsText, Specs),
-    extract(Fn, RtText, SpecsText, Specs, Facts, Parts),
+    extract_any(Fn, RtText, SpecsText, Specs, Facts, Parts),
+    (   Parts = flip(_)
+    ->  flip_samples(Fn, Specs, Facts, Parts, Options, Report)
+    ;   fold_samples(Fn, Specs, Facts, Parts, Options, Report)
+    ).
+
+fold_samples(Fn, Specs, Facts, Parts, Options, Report) :-
     parts_dir(Parts, Dir), fold_theorem(Dir, TL),
     conditions(TL, Facts, R1), conditions(t3, Facts, R3),
     (   R1 == ok, R3 == ok
@@ -588,6 +813,57 @@ sample_one(Specs, Fn, TL, T1, T3, Mutate, Args, s(N0, H0, F0), s(N, H, F)) :-
         (   Code == returned(Z) -> F = F1 ; F = [mismatch(t3, Args, code(Code, z(Z)))|F1] )
     ;   F = F1
     ).
+
+flip_samples(Fn, Specs, Facts, flip(f(N, _, B, C)), Options, Report) :-
+    conditions(t5, Facts, R5), conditions(t6, Facts, R6),
+    (   R5 == ok, R6 == ok, N \== none, B \== none, C \== none
+    ->  option(mutate(Mutate), Options, none),
+        option(runs(Runs), Options, 2000),
+        option(seed(Seed), Options, 1),
+        (   memberchk(i64_range(Lo, Hi), Options) -> true ; Lo = -9223372036854775808, Hi = 999 ),
+        set_random(seed(Seed)),
+        findall(V, ( member(V, [-9223372036854775808, -2, -1, 0, 1, 2, 3, Lo, Hi]),
+                     V >= Lo, V =< Hi ), Edge0),
+        sort(Edge0, Edge),
+        findall(V, ( between(1, Runs, _), random_in(Lo, Hi, V) ), Random),
+        append(Edge, Random, Ns),
+        foldl(flip_sample_one(Specs, Fn, B, C, Mutate), Ns, s(0, 0, []), s(Count, H, Found0)),
+        reverse(Found0, Found),
+        first_mismatch_per_kind(Found, Firsts),
+        Report = samples(stats(Count, H), Firsts)
+    ;   R5 \== ok -> Report = rewrite(not_shown(R5), [])
+    ;   R6 \== ok -> Report = rewrite(not_shown(R6), [])
+    ;   Report = checker_error(facts_without_shape(t5))
+    ).
+
+% A small value half the time, else any in the range.
+random_in(Lo, Hi, V) :-
+    SLo is max(Lo, -100), SHi is min(Hi, 100),
+    (   SLo =< SHi, random_between(0, 1, 0) -> random_between(SLo, SHi, V)
+    ;   random_between(Lo, Hi, V)
+    ).
+
+flip_sample_one(Specs, Fn, B, C, Mutate, N, s(K0, H0, F0), s(K, H, F)) :-
+    K is K0 + 1, H is H0 + 1,                    % no requires: it holds
+    run_function(Fn, [N], [], Code),
+    int_cases_value(N, B, Mutate, V5),
+    (   Code == returned(V5) -> F1 = F0 ; F1 = [mismatch(t5, [N], code(Code, cases(V5)))|F0] ),
+    (   Mutate == t6_other_base -> other_bool(C, C1) ; C1 = C ),
+    int_cases_value(N, C1, none, V6),
+    eval_contract(Specs, Fn, [N], ensures(V6), Holds),
+    (   Holds == true -> F = F1 ; F = [mismatch(t6, [N], specs_differ(cases(V6)))|F1] ).
+
+% int_cases n (λ k. iterate k not B) false: k flips of B for n = pos k, false
+% for a negative n.
+int_cases_value(N, B, Mutate, V) :-
+    (   N < 0, Mutate \== t5_no_sign_split -> V = false
+    ;   K0 is max(N, 0),
+        ( Mutate == t5_off_by_one -> K is K0 + 1 ; K = K0 ),
+        ( K mod 2 =:= 0 -> V = B ; other_bool(B, V) )
+    ).
+
+other_bool(true, false).
+other_bool(false, true).
 
 first_mismatch_per_kind(Ms, Firsts) :-
     findall(K, member(mismatch(K, _, _), Ms), Ks0), sort(Ks0, Ks),
