@@ -603,6 +603,14 @@ test_flip_theorem_samples :-
         ( golden_rt(is_even, Rt1), golden_specs(is_even, Sp1),
           theorem_samples(Rt1, Sp1, [function(is_even), i64_range(-9223372036854775808, 1001)], R1),
           R1 == not_in_fragment(loop_out_of_fuel) )),
+    % dot's review of 2a9fa0f: a mismatch found on another input still wins
+    % over the fuel (here n = 0 under one flip too many).
+    check('Rattle: T5 sampling reports a mismatch even when other n run past the fuel',
+        ( golden_rt(is_even, Rt3), golden_specs(is_even, Sp3),
+          theorem_samples(Rt3, Sp3, [function(is_even), mutate(t5_off_by_one),
+                                     i64_range(-9223372036854775808, 1001)], R3),
+          R3 = samples(_, Ms3, _), memberchk(mismatch(t5, _, _), Ms3),
+          sample_outcome(R3, Code3, _), Code3 == 1 )),
     check('Rattle: T5 sampling refuses a malformed range',
         ( golden_rt(is_even, Rt2), golden_specs(is_even, Sp2),
           catch(( theorem_samples(Rt2, Sp2, [function(is_even), i64_range(5, 1)], _), E = none ),
@@ -790,6 +798,11 @@ test(worst_code) :-
     worst_code([0, 2, 0], C1), assertion(C1 == 2),
     worst_code([2, 1, 0], C2), assertion(C2 == 1),
     worst_code([0, 0], C3), assertion(C3 == 0).
+
+test(flip_samples_none_checked_inconclusive) :-
+    sample_outcome(samples(stats(4, 0), [], sampled(range(-3, 5), edges([-3, 5]))), Code, [Line]),
+    assertion(Code == 2),
+    assertion(sub_string(Line, _, _, _, "could not run")).
 
 test(flip_samples_print_range) :-
     sample_outcome(samples(stats(12, 12), [], sampled(range(-3, 5), edges([-3, 0, 5]))), Code, [Line]),

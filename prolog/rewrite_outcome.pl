@@ -53,9 +53,15 @@ rewrite_outcome(Other, 1, Line) :-
 %  checker error or a report of another shape is an error.
 % The flip loop's report also says which n were sampled (R5): its range and
 % the edge values sampled before the random ones.
-sample_outcome(samples(stats(N, _), [], sampled(range(Lo, Hi), edges(Es))), 0, [Line]) :- !,
-    atomic_list_concat(Es, ', ', EsA),
-    format(string(Line), "samples: no mismatch on ~d sampled inputs, n in ~d..~d (edges ~w); sampled inputs only", [N, Lo, Hi, EsA]).
+% As for the other report, no input checked is inconclusive, never a pass.
+sample_outcome(samples(stats(N, H), [], sampled(range(Lo, Hi), edges(Es))), Code, [Line]) :- !,
+    (   H > 0
+    ->  Code = 0,
+        atomic_list_concat(Es, ', ', EsA),
+        format(string(Line), "samples: no mismatch on ~d sampled inputs, n in ~d..~d (edges ~w); sampled inputs only", [N, Lo, Hi, EsA])
+    ;   Code = 2,
+        format(string(Line), "samples: could not run: none of ~d inputs was checked, n in ~d..~d", [N, Lo, Hi])
+    ).
 sample_outcome(samples(Stats, Ms, sampled(_, _)), Code, Lines) :- !,
     sample_outcome(samples(Stats, Ms), Code, Lines).
 sample_outcome(samples(stats(N, H), []), Code, [Line]) :- !,

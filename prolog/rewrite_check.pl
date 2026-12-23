@@ -771,8 +771,9 @@ debruijn(T0, S, T) :- T0 =.. [F|As0], maplist({S}/[A0,A]>>debruijn(A0, S, A), As
 %  1000; checked as the search checks it), and the report says so:
 %  samples(Stats, Mismatches, sampled(range(Lo, Hi), edges(Ns))), Ns the
 %  edge values sampled before the random ones. An n whose loop runs past the
-%  fuel is inconclusive, not a mismatch: the report is then
-%  not_in_fragment(loop_out_of_fuel). Mutants: t5_no_sign_split (the case
+%  fuel is inconclusive, not a mismatch, and is skipped: with no mismatch on
+%  the other inputs the report is then not_in_fragment(loop_out_of_fuel); a
+%  mismatch on any input still gives the samples report with it. Mutants: t5_no_sign_split (the case
 %  split without its negsuc case, so a negative n gives B), t5_off_by_one
 %  (k + 1 flips) and t6_other_base (the pair's other base). Options also
 %  take function(Name).
@@ -845,10 +846,13 @@ flip_samples(Fn, Specs, Facts, flip(f(N, _, B, C)), Options, Report) :-
         sort(Edge0, Edge),
         findall(V, ( between(1, Runs, _), random_in(Lo, Hi, V) ), Random),
         append(Edge, Random, Ns),
-        foldl(flip_sample_one(Specs, Fn, B, C, Mutate), Ns, s(0, 0, []), s(Count, H, Found0)),
+        foldl(flip_sample_one(Specs, Fn, B, C, Mutate), Ns, s(0, 0, [], false), s(Count, H, Found0, OutOfFuel)),
         reverse(Found0, Found),
         first_mismatch_per_kind(Found, Firsts),
-        Report = samples(stats(Count, H), Firsts, sampled(range(Lo, Hi), edges(Edge)))
+        (   Firsts == [], OutOfFuel == true
+        ->  Report = not_in_fragment(loop_out_of_fuel)
+        ;   Report = samples(stats(Count, H), Firsts, sampled(range(Lo, Hi), edges(Edge)))
+        )
     ;   R5 \== ok -> Report = rewrite(not_shown(R5), [])
     ;   R6 \== ok -> Report = rewrite(not_shown(R6), [])
     ;   Report = checker_error(facts_without_shape(t5))
@@ -861,13 +865,17 @@ random_in(Lo, Hi, V) :-
     ;   random_between(Lo, Hi, V)
     ).
 
-flip_sample_one(Specs, Fn, B, C, Mutate, N, s(K0, H0, F0), s(K, H, F)) :-
-    K is K0 + 1, H is H0 + 1,                    % no requires: it holds
+% An input whose loop runs past the fuel is skipped and remembered.
+flip_sample_one(Specs, Fn, B, C, Mutate, N, s(K0, H0, F0, O0), S) :-
     run_function(Fn, [N], [], Code),
-    (   Code = no_result(_)                      % past the loop fuel: inconclusive
-    ->  throw(rattle_fragment(not_in_fragment(loop_out_of_fuel)))
-    ;   true
-    ),
+    (   Code = no_result(_)
+    ->  S = s(K0, H0, F0, true)
+    ;   K is K0 + 1, H is H0 + 1,                % no requires: it holds
+        flip_sample_check(Specs, Fn, B, C, Mutate, N, Code, F0, F),
+        S = s(K, H, F, O0)
+    ).
+
+flip_sample_check(Specs, Fn, B, C, Mutate, N, Code, F0, F) :-
     int_cases_value(N, B, Mutate, V5),
     (   Code == returned(V5) -> F1 = F0 ; F1 = [mismatch(t5, [N], code(Code, cases(V5)))|F0] ),
     (   Mutate == t6_other_base -> other_bool(C, C1) ; C1 = C ),
