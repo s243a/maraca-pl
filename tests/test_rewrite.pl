@@ -975,6 +975,11 @@ window_case(perrin,       0, [3, 0, 2], op(add, 2, 3), 155).
 window_case(sub_from_one, 1, [-3, 5],   op(sub, 2, 1), 89).
 window_case(period_six,   0, [0, 1],    op(sub, 1, 2), none).
 window_case(doubling,     0, [1],       op(add, 1, 1), 62).
+% dot's review of d58dd4d: with decrements 2 and 4, n = 6 needs only even
+% numbers and SWI gives 0, but the loop computes n = 5, which leaves i64, so
+% the domain ends at 4; and i64::MIN as a base value, written pos 0 -ℤ pos 2^63.
+window_case(skip_odd,     0, [0, 9223372036854775807, 0, 9223372036854775807], op(add, 2, 4), 4).
+window_case(min_base,     0, [-9223372036854775808], op(sub, 1, 1), none).
 
 window_rewrite(Name, CodeEdits, SpecsEdits, Opts, Report) :-
     golden_rt(Name, Code0), golden_specs(Name, Specs0),
@@ -1033,6 +1038,7 @@ test_window_samples :-
 test_window_walk :-
     window_t7(mul_fib, 'T7 does not apply when the requires admits one more n', ["pos 10 }"-"pos 11 }"], [values_fit(window)]),
     window_t7(sub_from_one, 'T7 does not apply when the requires admits one more n', ["pos 89 }"-"pos 90 }"], [values_fit(window)]),
+    window_t7(skip_odd, 'T7 does not apply at n = 5, nor at 6', ["pos 4 }"-"pos 6 }"], [values_fit(window)]),
     window_t7(perrin, 'T7 does not apply without the upper bound', [" × n ≤ℤ pos 155"-""], [values_fit(window)]),
     window_t7(perrin, 'T7 does not apply with a bound past the cap',
         ["pos 155"-"pos 100000000000000000000"], [values_fit(window)]),
@@ -1042,19 +1048,28 @@ test_window_walk :-
         ["Nat zero = pos 1"-"Nat zero = pos 4611686018427387904"], [], rewrite(matched, _)),
     window_t7(doubling, 'T7 does not apply from 2^62 when the requires admits the next index',
         ["prev1: i64 = 1;"-"prev1: i64 = 4611686018427387904;", "pos 62 }"-"pos 1 }"], [values_fit(window)]),
-    % With no bound the walk stops at the first repeat, and past 1000 steps
-    % nothing is shown. Signs multiplied two at a time repeat late: s m =
-    % s (m - 2) * s (m - 11) after 2047 steps, s m = s (m - 5) * s (m - 9)
-    % after 511.
-    check('Rattle: T7 is not shown when the window takes more than 1000 steps to repeat',
-        ( window_signs(11, 2, Code, Specs),
-          rewrite_check(Code, Specs, [], R),
-          R == rewrite(not_shown(does_not_apply(t7, [walk_within_cap(window)])), []) )),
-    check('Rattle: T7 matches the same shape when it repeats within 1000 steps',
-        ( window_signs(9, 5, Code2, Specs2),
+    % With no bound the walk stops at the first repeat of the whole window, in
+    % order. Signs multiplied two at a time repeat late: s m = s (m - 1) *
+    % s (m - 7) after 127 steps, though each value comes again at once.
+    check('Rattle: T7 matches a sequence of signs whose window repeats after 127 steps',
+        ( window_signs(7, 1, Code2, Specs2),
           rewrite_check(Code2, Specs2, [], R2), R2 = rewrite(matched, _),
           theorem_samples(Code2, Specs2, [], S2),
-          S2 = samples(stats(_, H2), [], sampled(range(0, Q2), _)), H2 =:= Q2 + 1, Q2 > 500 )).
+          S2 = samples(stats(_, H2), [], sampled(range(0, Q2), _)), H2 =:= Q2 + 1, Q2 > 126 )),
+    % A loop from 9 is past the pattern size T7 covers, whatever its values.
+    check('Rattle: T7 matches a window of 8 values from 0, and does not apply to one of 9',
+        ( window_signs(8, 1, Code3, Specs3), rewrite_check(Code3, Specs3, [], rewrite(matched, _)),
+          window_signs(9, 1, Code4, Specs4), rewrite_check(Code4, Specs4, [], R4),
+          R4 == rewrite(not_shown(does_not_apply(t7, [window_range(loop)])), []) )),
+    window_t7(mul_fib, 'T7 does not apply to a loop that starts outside i64',
+        ["for _ in 2..=n"-"for _ in 9223372036854775808..=n"], [window_range(loop)]),
+    % No window of at most 8 values that takes more than 1000 steps is known, so
+    % the cap is checked on the walk itself: s m = s (m - 2) * s (m - 11) repeats
+    % after 2047 steps.
+    check('Rattle: the walk gives up after 1000 steps',
+        ( W11 = seq(0, [-1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], op(mul, 2, 11)),
+          rattle_rewrite_check:window_walk(W11, none, past_cap),
+          rattle_rewrite_check:window_walk(W11, 1000, to(1000)) )).
 
 % window_signs(+K, +A, -Code, -Specs): s m = s (m - A) * s (m - K), from -1 and
 % then ones.
@@ -1187,7 +1202,19 @@ test_tail_if :-
           if_refused("    if n == 0 { 1 }", _),
           if_refused("    if n == 0 == true { 1 } else { 2 }", chained_comparison),
           if_refused("    let x: i64 = if n == 0 { 1 } else { 2 };\n    x", _),
-          if_refused("    if n == 0 { let x: i64 = 1; x } else { 2 }", _) )).
+          if_refused("    if n == 0 { let x: i64 = 1; x } else { 2 }", _) )),
+    % dot's review of d58dd4d: a branch that isn't taken is checked too (n is 1
+    % here, so the first branch never runs).
+    check('Rattle: a branch that is not taken is refused for its types, names and literals',
+        ( if_refused("    if n == 0 { true + 1 } else { 2 }", non_integer_operands(add)),
+          if_refused("    if n == 0 { 3 * (n - false) } else { 2 }", non_integer_operands(sub)),
+          if_refused("    if n == 0 { 1 } else if true == false { 3 } else { 2 }", non_integer_operands(eq)),
+          if_refused("    if n == 0 { 1 } else if n == 1 && 5 { 3 } else { 2 }", non_bool_operand(and)),
+          if_refused("    if n == 0 { 1 } else if !n { 3 } else { 2 }", non_bool_operand(not)),
+          if_refused("    if n == 0 { m } else { 2 }", unbound(m)),
+          if_refused("    if n == 0 { 9223372036854775808 } else { 2 }", literal_outside_i64(9223372036854775808)),
+          if_run("    if n == 0 { 9223372036854775807 + 1 } else { 2 }", 1, returned(2)),
+          if_run("    if n == 0 { 9223372036854775807 + 1 } else { 2 }", 0, panic(overflow(add))) )).
 
 %% ============================================================
 %% G1: a step with more than one operation

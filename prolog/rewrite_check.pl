@@ -97,7 +97,7 @@
 %     let mut w1: i64 = B0; ... let mut wK: i64 = B(K-1);
 %     for _ in M..=n { let t: i64 = wi op wj; w1 = w2; ...; wK = t; }
 %     if n == L { B0 } else if n == L + 1 { B1 } ... else { wK }
-% with M = L + K, op one of +, - and *, the B's literals, n an i64
+% with M = L + K at most 8, op one of +, - and *, the B's literals, n an i64
 % parameter, the `if` chain one branch for each of the first K - 1 values
 % (so just `wK` when K is 1), and a requires exactly `pos L ≤ℤ n × n ≤ℤ pos H`,
 % or `pos L ≤ℤ n` alone. One theorem, applied to each side:
@@ -114,7 +114,10 @@
 %      the requires allows (values_fit): the checker walks the sequence up to
 %      H, or, when there is no H or it is far, until a whole window comes
 %      again, after which nothing new can appear (F1 - F2 from 0 and 1 has
-%      period 6). At most 1000 steps are walked (walk_within_cap); a
+%      period 6; the whole window, in order, is the recurrence's state, so one
+%      value that comes again is not enough). This shows that no operation
+%      leaves i64, not that the loop ends soon: it still runs n - M + 1 times.
+%      At most 1000 steps are walked (walk_within_cap); a
 %      sequence that neither ends nor repeats by then is "not shown".
 %      Under the requires the result is
 %      `from_nat n (λ k. winrec op a b L [B0, ...] k)`, s n for n = pos k.
@@ -1130,7 +1133,8 @@ window_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts,
     ->  Bs = Bs0, F2 = init_literals(window)
     ;   Bs = none, F2 = known_false(init_literals(window))
     ),
-    (   X == '_', Lo = int(M), M >= K, N \== none
+    window_max_start(MaxM),
+    (   X == '_', Lo = int(M), M >= K, M =< MaxM, N \== none
     ->  L is M - K, F3 = window_range(loop)
     ;   L = none, F3 = known_false(window_range(loop))
     ),
@@ -1150,6 +1154,11 @@ window_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts,
              known_false(loop_shape(flip_loop)),
              known_false(loop_shape(left_fold)), known_false(loop_shape(right_fold)),
              F0, F1, F2, F3, F4, no_exit(loop)], F5, F6, F7], Facts).
+
+% The loop's first index is at most 8, UnifyWeaver's own limit: the specs need
+% an equation for each index below it, and larger patterns were not tried
+% (dot's review of d58dd4d). So K and L are at most 8 too.
+window_max_start(8).
 
 % The body is exactly `let t: i64 = wi op wj; w1 = w2; ...; wK = t;`, t an
 % immutable let. The step is op(Op, A, B) with A and B the operands' lags, 1

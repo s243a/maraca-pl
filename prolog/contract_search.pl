@@ -43,7 +43,9 @@
 %     evaluated); an `if` anywhere else is refused. A bool is never an
 %     operand of arithmetic, nor an i64 of `!`, `&&` or an `if`'s condition;
 %     a tail of the wrong type for the return type is refused, and so is an
-%     `if` whose branches have different types. i64 arithmetic that overflows
+%     `if` whose branches have different types, or with an operand of the
+%     wrong type, an unbound name or a literal outside i64 in either branch,
+%     taken or not. i64 arithmetic that overflows
 %     panics, as Rattle's `+` on i64 does (panics_only_if not Fits 64).
 %     A run that takes more than 1000 loop iterations is inconclusive, not
 %     a counter-example: under the requires it stops the search with
@@ -481,13 +483,37 @@ expr_type(le(_, _), _, bool).
 expr_type(and(_, _), _, bool).
 expr_type(eq(_, _), _, bool).
 expr_type(if(C, A, B), Env, T) :-
+    % Only one branch runs, so what running it would refuse is refused here in
+    % both: an operand of the wrong type, a name that isn't bound, and a
+    % literal outside i64 (dot's review of d58dd4d).
+    forall(sub_expr(if(C, A, B), E), check_static(E, Env)),
     expr_type(C, Env, TC),
-    ( memberchk(TC, [bool, unknown]) -> true ; fragment_error(if_condition_type(TC)) ),
+    ( TC == bool -> true ; fragment_error(if_condition_type(TC)) ),
     expr_type(A, Env, TA), expr_type(B, Env, TB),
-    (   TA == TB -> T = TA
-    ;   TA == unknown -> T = TB
-    ;   TB == unknown -> T = TA
-    ;   fragment_error(if_branch_types(TA, TB))
+    (   TA == TB -> T = TA ; fragment_error(if_branch_types(TA, TB)) ).
+
+sub_expr(E, E).
+sub_expr(T, E) :-
+    compound(T), T \= var(_), T \= int(_), T \= bool(_),
+    T =.. [_|As], member(A, As), compound(A), sub_expr(A, E).
+
+check_static(var(N), Env) :- !, ( memberchk(N-_, Env) -> true ; fragment_error(unbound(N)) ).
+check_static(int(I), _) :- !,
+    i64_min(Min), i64_max(Max),
+    ( I >= Min, I =< Max -> true ; fragment_error(literal_outside_i64(I)) ).
+check_static(op(Op, L, R), Env) :- !, operand_types([L, R], i64, Env, non_integer_operands(Op)).
+check_static(le(L, R), Env) :- !, operand_types([L, R], i64, Env, non_integer_operands(le)).
+check_static(eq(L, R), Env) :- !, operand_types([L, R], i64, Env, non_integer_operands(eq)).
+check_static(and(L, R), Env) :- !, operand_types([L, R], bool, Env, non_bool_operand(and)).
+check_static(not(E), Env) :- !, operand_types([E], bool, Env, non_bool_operand(not)).
+check_static(_, _).
+
+%% operand_types(+Es, +T, +Env, +Why): every operand has type T, else Why. An
+%  unbound name's type is unknown; it has its own refusal above.
+operand_types(Es, T, Env, Why) :-
+    (   member(E, Es), expr_type(E, Env, TE), TE \== unknown, TE \== T
+    ->  fragment_error(Why)
+    ;   true
     ).
 
 contract(Word, Text) -->
