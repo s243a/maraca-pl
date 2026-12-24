@@ -2,7 +2,7 @@
 % SPDX-License-Identifier: Apache-2.0
 % Copyright (c) 2025 John William Creighton (@s243a)
 %
-% rewrite_check.pl - rewrite check for generated Rattle contracts (slices R1, R2, R5)
+% rewrite_check.pl - rewrite check for generated Rattle contracts (slices R1, R2, R3, R5)
 %
 % Design: docs/proposals/RATTLE_REWRITE_PROOFS.md in UnifyWeaver
 % (https://github.com/s243a/UnifyWeaver). This module rewrites the
@@ -59,6 +59,38 @@
 %      k not C for every k, by induction on k together with QN k ≡ iterate
 %      k not (not C), so specs.P n ≡ int_cases n (λ k. iterate k not C) false.
 %   The two sides match when B is C.
+% R3 (S2.4's Fibonacci, test_fib/2) covers the two-value loop:
+%     let mut p: i64 = P0; let mut c: i64 = C0;
+%     for _ in 1..=n { let t: i64 = p + c; p = c; c = t; } c
+% (or c + p), with P0 and C0 literals, n an i64 parameter, and a requires
+% exactly `pos 0 ≤ℤ n × n ≤ℤ pos H`. One theorem, applied to each side:
+%   T4 two-variable loop to recurrence. Write s for the sequence
+%      s 0 = C0, s 1 = P0 + C0, s (k + 2) = s (k + 1) + s k.
+%      The first step takes (p, c) from (P0, C0) to (s 0, s 1); after that,
+%      if (p, c) is (s (k - 1), s k) before a step, it is (s k, s (k + 1))
+%      after it. So after k steps c is s k, with no s (-1) needed (dot's
+%      review of #4557: the first step is taken on its own, then the
+%      invariant from step 1). The step's one checked + at step k evaluates
+%      s k, so for n from 0 to H the loop evaluates s 1, ..., s n and never
+%      s (n + 1); it can't panic when s 1, ..., s H all fit in i64
+%      (stops_before_next; for Fibonacci from (1, 0), H at most 92; only
+%      the additions the loop runs are bounded, so with H = 0, P0 + C0 may
+%      be outside i64). H must also be at most 1000, the search's loop fuel
+%      (bound_within_cap), so the checker never walks or samples a huge
+%      range: a larger H is "not shown". Under
+%      the requires the result is `on_nat n (λ k. linrec S0 S1 k)`, s n
+%      for n = pos k, with S0 = C0 and S1 = P0 + C0. (on_nat and linrec are
+%      the checker's notation, not AnTT names.)
+%   T4's specs side. If the ensures is `result ≡ specs.P n`, P's resolved
+%      definition is
+%          P (pos k) = PN k;  P (negsuc _) = pos 0
+%      and PN is the recurrence
+%          PN zero = pos B0;  PN (suc zero) = pos B1;
+%          PN (suc (suc k)) = PN (suc k) +ℤ PN k     (either operand order)
+%      then PN k is the k-th value of the sequence from B0 and B1 (by
+%      induction on k, two steps at a time), so under the requires
+%      specs.P n ≡ on_nat n (λ k. linrec B0 B1 k).
+%   The two sides match when S0 = B0 and S1 = B1.
 % The rewritten term must equal the `ensures` right-hand side after renaming
 % bound variables. Anything else is "not shown", never "not equivalent": the
 % checker did not establish the claim, either way. It may be a limit of the
@@ -82,7 +114,9 @@
 % boundary and random inputs, T1's checked fold must give the same result or
 % the same panic as running the code, and under the requires T3's ℤ fold must
 % equal it; T5's case split must equal running the code, and T6's must equal
-% the specs' value. Sampling a theorem shows it on those inputs only.
+% the specs' value; T4's sequence value must equal running the code, and
+% the specs' must make the ensures hold, on every n the requires allows.
+% Sampling a theorem shows it on those inputs only.
 %
 % A file with several functions is checked one function at a time, named by
 % the option function(Name).
@@ -116,7 +150,7 @@
 %    checker_error(conflict(Fact))
 %    not_in_fragment(What)
 %  Steps lists the rewrites made: t1(Term) or t2(Term), then t3(Term); or
-%  t5(Term), then t6(Term).
+%  t5(Term), then t6(Term); or t4(Term), then t4_specs(Term).
 %  Options: function(Name), the function to check in a file that has several;
 %  and test hooks for the extractor: drop_facts(Fs) removes facts the
 %  extractor stated, extra_facts(Fs) adds facts; both default to [].
@@ -139,6 +173,8 @@ rewrite_check_(RtText, SpecsText, Options, Report) :-
     append(Facts1, Extra, Facts),
     (   Parts = flip(_)
     ->  run_flip_theorems(Facts, Parts, Report)
+    ;   Parts = two_value(_)
+    ->  run_two_value_theorems(Facts, Parts, Report)
     ;   run_theorems(Facts, Parts, Report)
     ).
 
@@ -148,12 +184,15 @@ option_function(RtText, Options, Fn) :-
     ;   rt_function(RtText, Fn)
     ).
 
-% The flip loop (R5) when the body has its shape, else the folds (R1, R2).
+% The flip loop (R5) or the two-value loop (R3) when the body has its
+% outline, else the folds (R1, R2).
 extract_any(Fn, RtText, SpecsText, Specs, Facts, Parts) :-
     (   flip_extract(Fn, SpecsText, Specs, Facts0, Parts0)
     ->  Facts = Facts0, Parts = Parts0
+    ;   two_value_extract(Fn, SpecsText, Specs, Facts0, Parts0)
+    ->  Facts = Facts0, Parts = Parts0
     ;   extract(Fn, RtText, SpecsText, Specs, Facts1, Parts),
-        Facts = [known_false(loop_shape(flip_loop))|Facts1]
+        Facts = [known_false(loop_shape(flip_loop)), known_false(loop_shape(two_value_loop))|Facts1]
     ).
 
 % The loop theorem is T1 for a left fold and T2 for a right fold (the loop
@@ -213,6 +252,13 @@ side_conditions(t5, [loop_shape(flip_loop), flip_signature(fn), names_distinct(f
 side_conditions(t6, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
                      mutual_pair_def, bool_resolved, ctors_resolved, def_signatures_match,
                      prelude_names_unshadowed]).
+side_conditions(t4, [loop_shape(two_value_loop), two_value_signature(fn), names_distinct(two_value),
+                     init_pair(state), two_value_range(loop), two_value_step(loop), no_exit(loop),
+                     result_curr(two_value), requires_bounds(two_value), bound_within_cap(two_value),
+                     stops_before_next(two_value)]).
+side_conditions(t4_specs, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
+                           recurrence_def, int_names_resolved, def_signatures_match,
+                           prelude_names_unshadowed]).
 
 loop_conditions([names_distinct(loop), assigns_only(loop, acc), no_exit(loop),
                  one_statement_step(loop), step_reads_allowed(loop),
@@ -553,7 +599,7 @@ flip_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts, flip(f(N, S
     fact_if(( N \== none, Tail == and(le(int(0), var(N)), var(S)) ), result_guard(flip), F5),
     flip_compare_facts(Params, N, Ens, SpecsText, Specs, C, F6),
     append([[loop_shape(flip_loop), known_false(loop_shape(left_fold)),
-             known_false(loop_shape(right_fold)), F0, F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
+             known_false(loop_shape(right_fold)), known_false(loop_shape(two_value_loop)), F0, F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
 
 % T6's facts: the ensures is `result ≡ specs.P n` with n the loop's
 % parameter; P splits n by sign into PN and false; PN and a QN are a mutual
@@ -589,14 +635,18 @@ flip_compare_facts(Params, N, Ens, SpecsText, Specs, C, Facts) :-
 
 %  P (pos k) = PN k;  P (negsuc _) = false, in either order. The binder k may
 %  not hide a name the bodies read (PN, P, false).
-sign_split(P, Eqs, PN) :-
+sign_split(P, Eqs, PN) :- sign_split(P, Eqs, PN, n(false), [false, true]).
+
+%  The same with the negsuc equation's body NegBody, and Hidden the other
+%  names a binder may not hide.
+sign_split(P, Eqs, PN, NegBody, Hidden) :-
     msort(Eqs, Sorted),
     length(Sorted, 2),
-    select(eq([ctor(pos, [K])], PosBody), Sorted, [eq([ctor(negsuc, ['_'])], n(false))]),
-    K \== '_',
+    select(eq([ctor(pos, [K])], PosBody), Sorted, [eq([ctor(negsuc, ['_'])], NegBody)]),
+    atom(K), K \== '_',
     PosBody = app(Head, n(K1)), K1 == K,
     def_head(Head, PN), PN \== P,
-    \+ memberchk(K, [PN, P, false, true]), !.
+    \+ memberchk(K, [PN, P|Hidden]), !.
 
 def_head(n(N), N).
 def_head(spec(N), N).
@@ -649,15 +699,20 @@ flip_imports_facts(Imports, Specs, Facts) :-
 %  P : ℤ → Bool, and PN, QN : ℕ → Bool. A missing signature is unknown; a
 %  name with two signatures doesn't apply, even when they agree, as the
 %  checker reads one declaration per name (dot's review of 449d76a).
-flip_signature_facts(_, [], []) :- !.
 flip_signature_facts(SpecsText, Defs, Facts) :-
+    findall(D-Dom-'Bool', member(D-Dom, Defs), Defs1),
+    def_signature_facts(SpecsText, Defs1, Facts).
+
+%  The same for definitions D-Dom-Cod, each D : Dom → Cod (Cod a type's name).
+def_signature_facts(_, [], []) :- !.
+def_signature_facts(SpecsText, Defs, Facts) :-
     specs_signatures(SpecsText, Sigs),
-    findall(V, ( member(D-Dom, Defs),
+    findall(V, ( member(D-Dom-Cod, Defs),
                  findall(Ty, member(sig(D, Ty), Sigs), Tys),
                  (   Tys == [] -> V = missing
                  ;   Tys = [Ty]
                  ->  dom_name(Dom, DN),
-                     ( Ty == [name(DN), rw('→'), name('Bool')] -> V = true ; V = false )
+                     ( Ty == [name(DN), rw('→'), name(Cod)] -> V = true ; V = false )
                  ;   V = false
                  ) ),
             Vs),
@@ -699,6 +754,237 @@ t5_term(N, B, T) :- int_cases_term(N, B, T).
 t6_term(N, C, T) :- int_cases_term(N, C, T).
 
 int_cases_term(N, B, int_cases(n(N), lam(k, app(app(app(n(iterate), n(not)), n(B)), n(k))), n(false))).
+
+%% ============================================================
+%% R3: the two-value loop of S2.4 (Fibonacci)
+%% ============================================================
+
+%% two_value_extract(+Fn, +SpecsText, +Specs, -Facts, -Parts)
+%  Succeeds when the body is `let ... i64 ...; let ... i64 ...; for ... in
+%  ..=... { ... } Tail`, the two-value loop's outline; each part of the
+%  exact shape is then a fact or its known_false. Parts =
+%  two_value(t(N, Seq, Hi, SpecSeq)): the range's parameter, the sequence the
+%  loop gives (seq(S0, S1)), the requires' upper bound, and the sequence the
+%  ensures' recurrence gives; none where not known.
+two_value_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts,
+                  two_value(t(N, Seq, Hi, SpecSeq))) :-
+    Body = [let(P, Mp, I1), let(C, Mc, I2), range_for(X, Lo, HiE, LoopBody), tail(Tail)],
+    fact_if(Params = [param(_, i64)], two_value_signature(fn), F0),
+    (   HiE = var(N0), memberchk(param(N0, i64), Params) -> N = N0 ; N = none ),
+    (   LoopBody = [let(T0, _, _)|_] -> T = T0 ; T = none ),
+    findall(PN, member(param(PN, _), Params), PNames),
+    fact_if(( T \== none, distinct_names([P, C, T|PNames]) ), names_distinct(two_value), F1),
+    (   Mp == mut, Mc == mut, I1 = int(P0), I2 = int(C0), i64_literal(P0), i64_literal(C0)
+    ->  S1 is P0 + C0, Seq = seq(C0, S1), F2 = init_pair(state)
+    ;   Seq = none, F2 = known_false(init_pair(state))
+    ),
+    fact_if(( X == '_', Lo == int(1), N \== none ), two_value_range(loop), F3),
+    fact_if(two_value_step(LoopBody, P, C), two_value_step(loop), F4),
+    fact_if(Tail == var(C), result_curr(two_value), F5),
+    two_value_bound_facts(Req, N, Seq, Hi, F6),
+    two_value_compare_facts(Params, N, Ens, SpecsText, Specs, SpecSeq, F7),
+    append([[loop_shape(two_value_loop), known_false(loop_shape(flip_loop)),
+             known_false(loop_shape(left_fold)), known_false(loop_shape(right_fold)),
+             F0, F1, F2, F3, F4, no_exit(loop), F5], F6, F7], Facts).
+
+% The body is exactly `let t: i64 = p + c; p = c; c = t;` (or c + p), t an
+% immutable let.
+two_value_step([let(T, imm, Sum), assign(P, set, var(C1)), assign(C, set, var(T1))], P, C) :-
+    C1 == C, T1 == T,
+    ( Sum == op(add, var(P), var(C)) -> true ; Sum == op(add, var(C), var(P)) ).
+
+%  The requires is exactly `pos 0 ≤ℤ n × n ≤ℤ pos H`, n the loop's
+%  parameter, H a natural number literal. The loop's one checked operation
+%  at step k (k from 1 to n) gives the sequence's value s k, so under the
+%  requires the values it evaluates are s 1, ..., s n, and it never
+%  computes s (n + 1): stops_before_next holds when every one of s 1, ...,
+%  s H fits in i64 (for Fibonacci from (1, 0), H at most 92). Only the
+%  additions the loop runs are bounded: with H = 0 nothing is added, so
+%  P0 + C0 may be outside i64.
+%  R3 is a small slice: H must be at most the search's loop fuel (1000), so
+%  that the checker walks s 1, ..., s H and samples every n in 0..H without
+%  a large H hanging it or exhausting memory (dot's review of a24725f). A
+%  larger H is known_false(bound_within_cap(two_value)), "not shown", and
+%  the sequence is not walked.
+two_value_cap(1000).
+
+two_value_bound_facts(Req, N, Seq, Hi, Facts) :-
+    (   Req \== none, N \== none,
+        antt_term(Req, ReqT),
+        ReqT = bin(both, bin(le, app(n(pos), num(0)), n(N1)), bin(le, n(N2), app(n(pos), num(H)))),
+        N1 == N, N2 == N, integer(H), H >= 0
+    ->  two_value_cap(Cap),
+        (   H =< Cap
+        ->  Hi = H,
+            (   Seq = seq(S0, S1)
+            ->  fact_if(seq_fits(S0, S1, H), stops_before_next(two_value), F2),
+                Facts = [requires_bounds(two_value), bound_within_cap(two_value), F2]
+            ;   Facts = [requires_bounds(two_value), bound_within_cap(two_value)]   % no seeds: nothing to bound
+            )
+        ;   Hi = none,
+            Facts = [requires_bounds(two_value), known_false(bound_within_cap(two_value))]
+        )
+    ;   Hi = none, Facts = [known_false(requires_bounds(two_value))]
+    ).
+
+% s 1, ..., s H all fit in i64, s 0 = S0, s 1 = S1, s (k + 2) = s (k + 1) + s k.
+seq_fits(_, _, 0) :- !.
+seq_fits(S0, S1, H) :-
+    i64_literal(S1),
+    H1 is H - 1, S2 is S0 + S1,
+    seq_fits(S1, S2, H1).
+
+%% seq_value(+S0, +S1, +K, -V): s K.
+seq_value(S0, _, 0, S0) :- !.
+seq_value(S0, S1, K, V) :- K1 is K - 1, S2 is S0 + S1, seq_value(S1, S2, K1, V).
+
+%  T4's specs side: the ensures is `result ≡ specs.P n`; P splits n by sign
+%  into PN and pos 0; PN is the recurrence
+%      PN zero = pos B0;  PN (suc zero) = pos B1;
+%      PN (suc (suc k)) = PN (suc k) +ℤ PN k      (or PN k +ℤ PN (suc k))
+%  and its names resolve to the generated imports.
+two_value_compare_facts(Params, N, Ens, SpecsText, Specs, SpecSeq, Facts) :-
+    (   Ens \== none, antt_term(Ens, EnsT), EnsT = bin(equiv, n(result), Rhs)
+    ->  F1 = ensures_is_result_equation,
+        (   N \== none, Rhs = app(spec(P0), n(N1)), N1 == N, memberchk(P0-_, Specs)
+        ->  P = P0, F2 = ensures_spec_of_param
+        ;   P = none, F2 = known_false(ensures_spec_of_param)
+        )
+    ;   F1 = known_false(ensures_is_result_equation), P = none,
+        F2 = known_false(ensures_spec_of_param)
+    ),
+    (   P == none
+    ->  F3 = [], F4 = [], Defs = [], SpecSeq = none
+    ;   memberchk(P-PEqs, Specs),
+        (   sign_split(P, PEqs, PN, app(n(pos), num(0)), [pos])
+        ->  F3 = [sign_split_def],
+            (   memberchk(PN-PNEqs, Specs), recurrence(PN, PNEqs, B0, B1)
+            ->  F4 = [recurrence_def], Defs = [P-z-'ℤ', PN-n-'ℤ'], SpecSeq = seq(B0, B1)
+            ;   F4 = [known_false(recurrence_def)], Defs = [P-z-'ℤ'], SpecSeq = none
+            )
+        ;   F3 = [known_false(sign_split_def)], F4 = [], Defs = [P-z-'ℤ'], SpecSeq = none
+        )
+    ),
+    specs_imports(SpecsText, Imports),
+    two_value_imports_facts(Imports, Specs, F5),
+    def_signature_facts(SpecsText, Defs, F6),
+    findall(Q, member(param(Q, _), Params), PNames),
+    fact_if(\+ ( member(Q, PNames), memberchk(Q, [result, pos]) ), prelude_names_unshadowed, F7),
+    append([[F1, F2], F3, F4, F5, F6, [F7]], Facts).
+
+%  Three equations, in any order: the two bases and the step. The binder k
+%  may not hide PN, pos or suc.
+recurrence(PN, Eqs, B0, B1) :-
+    length(Eqs, 3),
+    member(eq([ctor(zero, [])], app(n(pos), num(B0))), Eqs),
+    member(eq([ctor(suc, [ctor(zero, [])])], app(n(pos), num(B1))), Eqs),
+    member(eq([ctor(suc, [ctor(suc, [K])])], bin(plus, A, B)), Eqs),
+    atom(K), K \== '_',
+    \+ memberchk(K, [PN, pos, suc]),
+    (   rec_call(A, PN, suc(K)), rec_call(B, PN, K)
+    ;   rec_call(A, PN, K), rec_call(B, PN, suc(K))
+    ), !.
+
+rec_call(app(Head, app(n(suc), n(K1))), PN, suc(K)) :- K1 == K, def_head(Head, PN).
+rec_call(app(Head, n(K1)), PN, K) :- atom(K), K1 == K, def_head(Head, PN).
+
+two_value_import('Prim.Native.Nat', zero).
+two_value_import('Prim.Native.Nat', suc).
+two_value_import('Prim.Native.Nat', 'ℕ').
+two_value_import('RattleIntegers.Integer', pos).
+two_value_import('RattleIntegers.Integer', negsuc).
+two_value_import('RattleIntegers.Integer', 'ℤ').
+two_value_import('RattleIntegers.Integer', '◌+ℤ◌').
+
+two_value_imports_facts(Imports, Specs, Facts) :-
+    findall(V, ( two_value_import(M, N), import_value(Imports, Specs, M, N, V) ), Vs),
+    (   memberchk(false, Vs) -> Facts = [known_false(int_names_resolved)]
+    ;   memberchk(missing, Vs) -> Facts = []
+    ;   Facts = [int_names_resolved]
+    ).
+
+%% run_two_value_theorems(+Facts, +Parts, -Report)
+run_two_value_theorems(Facts, two_value(t(N, Seq, Hi, SpecSeq)), Report) :-
+    conditions(t4, Facts, R4),
+    (   R4 \== ok
+    ->  Report = rewrite(not_shown(R4), [])
+    ;   ( N == none ; Seq == none ; Hi == none )
+    ->  Report = checker_error(facts_without_shape(t4))
+    ;   seq_term(N, Seq, T4),
+        conditions(t4_specs, Facts, RS),
+        (   RS \== ok
+        ->  Report = rewrite(not_shown(RS), [t4(T4)])
+        ;   SpecSeq == none
+        ->  Report = checker_error(facts_without_shape(t4_specs))
+        ;   seq_term(N, SpecSeq, TS),
+            Steps = [t4(T4), t4_specs(TS)],
+            (   alpha_equal(T4, TS)
+            ->  Report = rewrite(matched, Steps)
+            ;   Report = rewrite(not_shown(no_match(T4, TS)), Steps)
+            )
+        )
+    ).
+
+%  For n = pos k (the requires keeps n at 0 or more), s k of the sequence
+%  s 0 = S0, s 1 = S1, s (k + 2) = s (k + 1) +ℤ s k: on_nat n (λ k. linrec
+%  S0 S1 k). (on_nat and linrec are the checker's notation, not AnTT names.)
+seq_term(N, seq(S0, S1), on_nat(n(N), lam(k, app(app(app(n(linrec), num(S0)), num(S1)), n(k))))).
+
+%% two_value_samples(+Fn, +Specs, +Facts, +Parts, +Options, -Report)
+%  Every n the requires allows (0 to its bound; at most 93 for Fibonacci),
+%  and the edge values around it: where the requires holds, the code must
+%  return T4's value (kind t4), and the ensures must hold of the specs'
+%  sequence value (kind t4_specs). Mutants: t4_off_by_one (s (k + 1)) and
+%  t4_specs_other_base (the specs' sequence from S1 + 1).
+%  Report = samples(stats(Checked, RequiresHeld), Mismatches,
+%  checked(every(0, Hi), edges(Es))). An n whose loop runs past the fuel is
+%  inconclusive, not a mismatch: with no mismatch on the other inputs the
+%  report is then not_in_fragment(loop_out_of_fuel). (H is at most the cap,
+%  so this is a guard, not a case the slice meets.)
+two_value_samples(Fn, Specs, Facts, two_value(t(N, Seq, Hi, SpecSeq)), Options, Report) :-
+    conditions(t4, Facts, R4), conditions(t4_specs, Facts, RS),
+    (   R4 == ok, RS == ok, N \== none, Seq \== none, Hi \== none, SpecSeq \== none
+    ->  option(mutate(Mutate), Options, none),
+        Hi1 is Hi + 1,
+        Edge = [-9223372036854775808, -1, Hi1, 9223372036854775807],
+        numlist(0, Hi, Every),
+        append(Every, Edge, Ns),
+        foldl(two_value_sample_one(Specs, Fn, Seq, SpecSeq, Mutate), Ns,
+              s(0, 0, [], false), s(Count, H, Found0, OutOfFuel)),
+        reverse(Found0, Found),
+        first_mismatch_per_kind(Found, Firsts),
+        (   Firsts == [], OutOfFuel == true
+        ->  Report = not_in_fragment(loop_out_of_fuel)
+        ;   Report = samples(stats(Count, H), Firsts, checked(every(0, Hi), edges(Edge)))
+        )
+    ;   R4 \== ok -> Report = rewrite(not_shown(R4), [])
+    ;   RS \== ok -> Report = rewrite(not_shown(RS), [])
+    ;   Report = checker_error(facts_without_shape(t4))
+    ).
+
+% once/1: the code's run leaves choice points, and a thousand runs in a row
+% would keep them all.
+two_value_sample_one(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, s(K0, H0, F0, O0), S) :-
+    once(eval_contract(Specs, Fn, [N], requires, Req)),
+    (   Req == true
+    ->  once(run_function(Fn, [N], [], Code)),
+        (   Code = no_result(_)
+        ->  S = s(K0, H0, F0, true)
+        ;   K is K0 + 1, H is H0 + 1,
+            two_value_sample_check(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, Code, F0, F),
+            S = s(K, H, F, O0)
+        )
+    ;   K is K0 + 1, S = s(K, H0, F0, O0)
+    ).
+
+two_value_sample_check(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, Code, F0, F) :-
+        ( Mutate == t4_off_by_one -> N4 is N + 1 ; N4 = N ),
+        seq_value(S0, S1, N4, V4),
+        (   Code == returned(V4) -> F1 = F0 ; F1 = [mismatch(t4, [N], code(Code, seq(V4)))|F0] ),
+        ( Mutate == t4_specs_other_base -> B1m is B1 + 1 ; B1m = B1 ),
+        seq_value(B0, B1m, N, VS),
+        once(eval_contract(Specs, Fn, [N], ensures(VS), Holds)),
+        (   Holds == true -> F = F1 ; F = [mismatch(t4_specs, [N], specs_differ(seq(VS)))|F1] ).
 
 %% ============================================================
 %% Rewrites
@@ -777,6 +1063,9 @@ debruijn(T0, S, T) :- T0 =.. [F|As0], maplist({S}/[A0,A]>>debruijn(A0, S, A), As
 %  split without its negsuc case, so a negative n gives B), t5_off_by_one
 %  (k + 1 flips) and t6_other_base (the pair's other base). Options also
 %  take function(Name).
+%  For the two-value loop (R3): every n the requires allows is checked, as
+%  two_value_samples/6 says; the report is samples(Stats, Mismatches,
+%  checked(every(0, H), edges(Es))).
 theorem_samples(RtText, SpecsText, Options, Report) :-
     catch(theorem_samples_(RtText, SpecsText, Options, Report0),
           Error, error_report(Error, Report0)),
@@ -788,6 +1077,8 @@ theorem_samples_(RtText, SpecsText, Options, Report) :-
     extract_any(Fn, RtText, SpecsText, Specs, Facts, Parts),
     (   Parts = flip(_)
     ->  flip_samples(Fn, Specs, Facts, Parts, Options, Report)
+    ;   Parts = two_value(_)
+    ->  two_value_samples(Fn, Specs, Facts, Parts, Options, Report)
     ;   fold_samples(Fn, Specs, Facts, Parts, Options, Report)
     ).
 

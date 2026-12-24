@@ -725,6 +725,243 @@ test_flip_rewrite_mutants :-
           rewrite_claim(R2, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
 
 %% ============================================================
+%% R3: the two-value loop of S2.4 (Fibonacci, test_fib/2)
+%% ============================================================
+
+fib_rewrite(CodeEdits, SpecsEdits, Opts, Report) :-
+    golden_rt(test_fib, Code0), golden_specs(test_fib, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, Opts, Report).
+
+fib_expect(Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    format(atom(T), 'Rattle: rewrite ~w (test_fib/2)', [Label]),
+    check(T,
+        ( fib_rewrite(CodeEdits, SpecsEdits, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format('  expected ~q,~n  got ~q~n', [Pattern, R]), fail
+          ) )).
+
+fib_seq(S0, S1, on_nat(n(n), lam(k, app(app(app(n(linrec), num(S0)), num(S1)), n(k))))).
+
+% An iterative Fibonacci, the Prolog source's values (test_fib/2 itself is
+% exponential; UnifyWeaver's tests check this against it on 0..20).
+fib_source([N], F) :- N >= 0, fib_iter(N, 0, 1, F).
+fib_iter(0, A, _, A) :- !.
+fib_iter(K, A, B, F) :- K1 is K - 1, C is A + B, fib_iter(K1, B, C, F).
+
+test_fib_rewrite_check :-
+    check('Rattle: rewrite of test_fib/2 by T4 matches its ensures',
+        ( fib_rewrite([], [], [], R),
+          fib_seq(0, 1, Want),
+          R == rewrite(matched, [t4(Want), t4_specs(Want)]),
+          rewrite_claim(R, "rewrite matched under checker rules; not Rattle-proved") )),
+    fib_expect('matches with the step written curr + prev',
+        ["let next: i64 = prev + curr;"-"let next: i64 = curr + prev;"], [], [],
+        rewrite(matched, _)),
+    fib_expect('matches with the specs step written FibNat k +ℤ FibNat (suc k)',
+        [], ["FibNat (suc k) +ℤ FibNat k"-"FibNat k +ℤ FibNat (suc k)"], [],
+        rewrite(matched, _)),
+    % The search reads (suc zero) and (suc (suc k)), and reuses FibNat's
+    % values, so n = 92 is within the contract fuel.
+    check('Rattle: the search checks test_fib/2 on every n from 0 to 92',
+        ( golden_rt(test_fib, Rt1), golden_specs(test_fib, Sp1),
+          forall(between(0, 92, N), classify_input(Rt1, Sp1, fib_source, [N], held(ok))),
+          classify_input(Rt1, Sp1, fib_source, [93], refused(panics)),
+          classify_input(Rt1, Sp1, fib_source, [-1], refused(stronger)) )),
+    check('Rattle: the search finds a wrong base in the specs',
+        ( golden_rt(test_fib, Rt2), golden_specs(test_fib, Sp20),
+          edit("FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 2", Sp20, Sp2),
+          classify_input(Rt2, Sp2, fib_source, [1], held(cex(ensures_violated, _))) )),
+    % dot's review of a24725f: the reused values belong to one contract's
+    % evaluation, so specs with the same name and arguments but another
+    % definition, evaluated next, get their own values; and an evaluation
+    % that fails leaves nothing behind for the next.
+    check('Rattle: reused definition values do not cross from one evaluation to the next',
+        ( golden_rt(test_fib, Rt4), golden_specs(test_fib, Sp4),
+          edit("FibNat zero = pos 0"-"FibNat zero = pos 5", Sp4, Sp4b),
+          classify_input(Rt4, Sp4, fib_source, [10], V4a), V4a == held(ok),
+          classify_input(Rt4, Sp4b, fib_source, [10], V4b), V4b = held(cex(ensures_violated, _)),
+          classify_input(Rt4, Sp4, fib_source, [10], V4c), V4c == held(ok),
+          edit("FibNat zero = pos 0\n"-"", Sp4, Sp4c),
+          classify_input(Rt4, Sp4c, fib_source, [10], V4d), V4d == not_in_fragment(no_equation_matches('FibNat')),
+          classify_input(Rt4, Sp4, fib_source, [10], V4e), V4e == held(ok) )),
+    check('Rattle: a nested zero must be imported',
+        ( golden_rt(test_fib, Rt3), golden_specs(test_fib, Sp30),
+          edit("from Prim.Native.Nat use suc, zero, ℕ"-"from Prim.Native.Nat use suc, ℕ", Sp30, Sp3),
+          classify_input(Rt3, Sp3, fib_source, [1], V),
+          V == not_in_fragment(not_imported(zero)) )).
+
+test_fib_theorem_samples :-
+    check('Rattle: T4 agrees with the test_fib/2 code and specs on every n from 0 to 92',
+        ( golden_rt(test_fib, Rt0), golden_specs(test_fib, Sp0),
+          theorem_samples(Rt0, Sp0, [], R0),
+          R0 == samples(stats(97, 93), [],
+                       checked(every(0, 92), edges([-9223372036854775808, -1, 93, 9223372036854775807]))),
+          sample_outcome(R0, 0, [Line]),
+          sub_string(Line, _, _, _, "every n the requires allows, 0..92") )),
+    forall(member(M-K, [t4_off_by_one-t4, t4_specs_other_base-t4_specs]),
+        check_fmt('Rattle: sampling catches the wrong theorem ~w on test_fib/2', [M],
+            ( golden_rt(test_fib, Rt), golden_specs(test_fib, Sp),
+              theorem_samples(Rt, Sp, [mutate(M)], R),
+              R = samples(_, Ms, _),
+              memberchk(mismatch(K, _, _), Ms),
+              sample_outcome(R, 1, _) ))).
+
+% dot's review of a24725f: T4 for other seeds, the bound at H = 0, and the
+% cap on H.
+fib_other(CodeEdits, SpecsEdits, R, S) :-
+    golden_rt(test_fib, Code0), golden_specs(test_fib, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, [], R),
+    theorem_samples(Code, Specs, [], S).
+
+test_fib_other_seeds :-
+    check('Rattle: T4 matches seeds (2, 3) against specs from (3, 5), checked on every n in 0..10',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 2;",
+                     "let mut curr: i64 = 0;"-"let mut curr: i64 = 3;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 10"],
+                    ["FibNat zero = pos 0"-"FibNat zero = pos 3",
+                     "FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 5"], R1, S1),
+          fib_seq(3, 5, W1),
+          R1 == rewrite(matched, [t4(W1), t4_specs(W1)]),
+          S1 = samples(stats(_, 11), [], checked(every(0, 10), _)),
+          sample_outcome(S1, 0, _) )),
+    % With H = 0 the loop adds nothing, so P0 + C0 (here 2^63) is not bounded.
+    check('Rattle: T4 matches at H = 0 when the first sum, never evaluated, is outside i64',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 9223372036854775807;",
+                     "let mut curr: i64 = 0;"-"let mut curr: i64 = 1;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 0"],
+                    ["FibNat zero = pos 0"-"FibNat zero = pos 1",
+                     "FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 9223372036854775808"], R2, S2),
+          fib_seq(1, 9223372036854775808, W2),
+          R2 == rewrite(matched, [t4(W2), t4_specs(W2)]),
+          S2 = samples(stats(_, 1), [], checked(every(0, 0), _)),
+          sample_outcome(S2, 0, _) )),
+    check('Rattle: T4 does not apply at H = 1 when the first sum is outside i64',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 9223372036854775807;",
+                     "let mut curr: i64 = 0;"-"let mut curr: i64 = 1;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 1"], [], R3, _),
+          R3 == rewrite(not_shown(does_not_apply(t4, [stops_before_next(two_value)])), []) )),
+    % Zero seeds never overflow, so only the cap stops a huge H: not shown, at
+    % once, with nothing walked or allocated.
+    forall(member(H, [1001, 1000000000000, 100000000000000000000]),
+        check_fmt('Rattle: T4 is not shown for zero seeds with H = ~w, past the cap', [H],
+            ( format(string(Bound), "n ≤ℤ pos ~d", [H]),
+              fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 0;",
+                         "n ≤ℤ pos 92"-Bound],
+                        ["FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 0"], R4, S4),
+              R4 == rewrite(not_shown(does_not_apply(t4, [bound_within_cap(two_value)])), []),
+              S4 == R4,
+              sample_outcome(S4, 2, _) ))),
+    check('Rattle: T4 matches zero seeds at the cap, H = 1000, checked on every n',
+        ( fib_other(["let mut prev: i64 = 1;"-"let mut prev: i64 = 0;",
+                     "n ≤ℤ pos 92"-"n ≤ℤ pos 1000"],
+                    ["FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 0"], R5, S5),
+          R5 = rewrite(matched, _),
+          S5 = samples(stats(_, 1001), [], checked(every(0, 1000), _)),
+          sample_outcome(S5, 0, _) )).
+
+test_fib_rewrite_mutants :-
+    % The code.
+    fib_expect('does not match when prev starts at 0',
+        ["let mut prev: i64 = 1;"-"let mut prev: i64 = 0;"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t4(_), t4_specs(_)])),
+    % From (1, 1) the loop gives Fib (n + 1), which leaves i64 at n = 92.
+    fib_expect('T4 does not apply when curr starts at 1 and n may reach 92',
+        ["let mut curr: i64 = 0;"-"let mut curr: i64 = 1;"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [stops_before_next(two_value)])), [])),
+    fib_expect('does not match when curr starts at 1 and n stays at 90 or less',
+        ["let mut curr: i64 = 0;"-"let mut curr: i64 = 1;", "n ≤ℤ pos 92"-"n ≤ℤ pos 90"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t4(_), t4_specs(_)])),
+    fib_expect('T4 does not apply to a state that is not mut',
+        ["let mut prev: i64 = 1;"-"let prev: i64 = 1;"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [init_pair(state)])), [])),
+    fib_expect('T4 does not apply to a loop over 0..=n',
+        ["for _ in 1..=n"-"for _ in 0..=n"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [two_value_range(loop)])), [])),
+    fib_expect('T4 does not apply to a loop that binds its index',
+        ["for _ in 1..=n"-"for i in 1..=n"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [two_value_range(loop)])), [])),
+    fib_expect('T4 does not apply when the assignments come in the other order',
+        ["prev = curr;\n        curr = next;"-"curr = next;\n        prev = curr;"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [two_value_step(loop)])), [])),
+    fib_expect('T4 does not apply to a step prev + prev',
+        ["let next: i64 = prev + curr;"-"let next: i64 = prev + prev;"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [two_value_step(loop)])), [])),
+    fib_expect('T4 does not apply to a result of prev',
+        ["        curr = next;\n    }\n    curr\n"-"        curr = next;\n    }\n    prev\n"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [result_curr(two_value)])), [])),
+    fib_expect('T4 does not apply when the step\'s let is named like the parameter',
+        ["let next: i64 = prev + curr;\n        prev = curr;\n        curr = next;"-
+         "let n: i64 = prev + curr;\n        prev = curr;\n        curr = n;"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [names_distinct(two_value)])), [])),
+    fib_expect('T4 does not apply to a second parameter',
+        ["pub fn test_fib(n: i64) -> i64"-"pub fn test_fib(n: i64, m: i64) -> i64"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [two_value_signature(fn)])), [])),
+    fib_expect('T4 does not apply when the requires lets n reach 93',
+        ["n ≤ℤ pos 92"-"n ≤ℤ pos 93"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [stops_before_next(two_value)])), [])),
+    fib_expect('T4 does not apply without the lower bound',
+        ["pos 0 ≤ℤ n × n ≤ℤ pos 92"-"n ≤ℤ pos 92"], [], [],
+        rewrite(not_shown(does_not_apply(t4, [requires_bounds(two_value)])), [])),
+    fib_expect('T4 does not apply without a requires',
+        ["    requires { pos 0 ≤ℤ n × n ≤ℤ pos 92 }\n"-""], [], [],
+        rewrite(not_shown(does_not_apply(t4, [requires_bounds(two_value)])), [])),
+    fib_expect('is reported against T1 when the body is not the two-value loop',
+        ["let mut prev: i64 = 1;\n"-""], [], [],
+        rewrite(not_shown(does_not_apply(t1, _)), [])),
+    % The specs.
+    fib_expect('does not match when FibNat zero is pos 1',
+        [], ["FibNat zero = pos 0"-"FibNat zero = pos 1"], [],
+        rewrite(not_shown(no_match(_, _)), [t4(_), t4_specs(_)])),
+    fib_expect('does not match when FibNat (suc zero) is pos 2',
+        [], ["FibNat (suc zero) = pos 1"-"FibNat (suc zero) = pos 2"], [],
+        rewrite(not_shown(no_match(_, _)), [t4(_), t4_specs(_)])),
+    fib_expect('T4 specs side does not apply to a step that adds FibNat (suc k) twice',
+        [], ["FibNat (suc k) +ℤ FibNat k"-"FibNat (suc k) +ℤ FibNat (suc k)"], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [recurrence_def])), [t4(_)])),
+    fib_expect('T4 specs side does not apply to a fourth equation',
+        [], ["FibNat (suc zero) = pos 1\n"-"FibNat (suc zero) = pos 1\nFibNat zero = pos 0\n"], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [recurrence_def])), [t4(_)])),
+    fib_expect('T4 specs side does not apply when a binder hides pos',
+        [], ["FibNat (suc (suc k)) = FibNat (suc k) +ℤ FibNat k"-
+             "FibNat (suc (suc pos)) = FibNat (suc pos) +ℤ FibNat pos"], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [recurrence_def])), [t4(_)])),
+    fib_expect('T4 specs side does not apply when a negative n gives pos 1',
+        [], ["FibSpec (negsuc _) = pos 0"-"FibSpec (negsuc _) = pos 1"], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [sign_split_def])), [t4(_)])),
+    fib_expect('T4 specs side does not apply when the ensures names FibNat',
+        ["specs.FibSpec n"-"specs.FibNat n"], [], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [sign_split_def|_])), [t4(_)])),
+    fib_expect('T4 specs side does not apply when the ensures does not apply a definition to n',
+        ["ensures { result ≡ specs.FibSpec n }"-"ensures { result ≡ pos 0 }"], [], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [ensures_spec_of_param])), [t4(_)])),
+    fib_expect('T4 specs side does not apply when FibSpec has another signature',
+        [], ["pub FibSpec : ℤ → ℤ"-"pub FibSpec : ℤ → ℕ"], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [def_signatures_match])), [t4(_)])),
+    fib_expect('T4 specs side is unknown when FibNat has no signature',
+        [], ["pub FibNat : ℕ → ℤ\n"-""], [],
+        rewrite(not_shown(unknown(t4_specs, [def_signatures_match])), [t4(_)])),
+    fib_expect('T4 specs side is unknown when the +ℤ import is missing',
+        [], ["use negsuc, pos, ℤ, ◌+ℤ◌"-"use negsuc, pos, ℤ"], [],
+        rewrite(not_shown(unknown(t4_specs, [int_names_resolved])), [t4(_)])),
+    fib_expect('T4 specs side does not apply when +ℤ comes from another module',
+        [], ["use negsuc, pos, ℤ, ◌+ℤ◌"-"use negsuc, pos, ℤ\nfrom Other.Integer use ◌+ℤ◌"], [],
+        rewrite(not_shown(does_not_apply(t4_specs, [int_names_resolved])), [t4(_)])),
+    % The extractor's facts.
+    fib_expect('T4 is unknown when the extractor misses a fact',
+        [], [], [drop_facts([two_value_step(loop)])],
+        rewrite(not_shown(unknown(t4, [two_value_step(loop)])), [])),
+    fib_expect('is a checker error when a fact is stated both ways',
+        [], [], [extra_facts([known_false(result_curr(two_value))])],
+        checker_error(conflict(result_curr(two_value)))),
+    check('Rattle: rewrite claims nothing for a two-value mutant it does not match',
+        ( fib_rewrite(["for _ in 1..=n"-"for _ in 0..=n"], [], [], R2),
+          rewrite_claim(R2, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
+
+%% ============================================================
 %% plunit
 %% ============================================================
 
@@ -743,6 +980,10 @@ test(factorial_not_shown)   :- no_failures(test_factorial_rewrite_claims_nothing
 test(flip_match)            :- no_failures(test_flip_rewrite_check).
 test(flip_samples)          :- no_failures(test_flip_theorem_samples).
 test(flip_mutants)          :- no_failures(test_flip_rewrite_mutants).
+test(fib_match)             :- no_failures(test_fib_rewrite_check).
+test(fib_samples)           :- no_failures(test_fib_theorem_samples).
+test(fib_mutants)           :- no_failures(test_fib_rewrite_mutants).
+test(fib_other_seeds)       :- no_failures(test_fib_other_seeds).
 
 :- end_tests(rewrite_check).
 
@@ -810,6 +1051,18 @@ test(flip_samples_print_range) :-
     assertion(sub_string(Line, _, _, _, "n in -3..5 (edges -3, 0, 5)")),
     sample_outcome(samples(stats(12, 12), [mismatch(t5, [1], x)], sampled(range(-3, 5), edges([]))), C2, _),
     assertion(C2 == 1).
+
+% dot's review of a24725f: "checked every n" needs the requires to hold on
+% each of them; fewer is inconclusive, and a mismatch still exits 1.
+test(two_value_samples_every_n_or_inconclusive) :-
+    sample_outcome(samples(stats(7, 5), [], checked(every(0, 4), edges([-1, 5]))), C1, [L1]),
+    assertion(C1 == 0),
+    assertion(sub_string(L1, _, _, _, "every n the requires allows, 0..4")),
+    sample_outcome(samples(stats(7, 4), [], checked(every(0, 4), edges([-1, 5]))), C2, [L2]),
+    assertion(C2 == 2),
+    assertion(sub_string(L2, _, _, _, "could not check every n")),
+    sample_outcome(samples(stats(7, 4), [mismatch(t4, [2], x)], checked(every(0, 4), edges([]))), C3, _),
+    assertion(C3 == 1).
 
 test(checker_error_exits_1) :-
     rewrite_outcome(checker_error(conflict(fits_resolved)), C, _),
@@ -884,6 +1137,15 @@ test(two_functions_worst_exit,
     Lines = [L1, L2|_],
     assertion(sub_string(L1, 0, _, _, "is_even: matched: ")),
     assertion(sub_string(L2, 0, _, _, "is_odd: not shown: ")).
+
+test(two_value_loop_matched) :-
+    run_fixture(['--samples'], test_fib, Code, Out),
+    assertion(Code == 0),
+    split_string(Out, "\n", "", Lines),
+    assertion(length(Lines, 3)),
+    Lines = [L1, L2|_],
+    assertion(sub_string(L1, 0, _, _, "matched: ")),
+    assertion(sub_string(L2, 0, _, _, "samples: no mismatch on every n the requires allows, 0..92")).
 
 test(unsupported_not_shown) :-
     run_fixture([], factorial, Code, Out),

@@ -73,9 +73,13 @@
 %     `mutual` blocks of them (read as if the block were not there); an
 %     equation is `Name pat ... = Term` with patterns name, `_`, [], (x ∷ rest) (x may be
 %     `_`), an integer, `zero`, (suc k), (pos k) or (negsuc k) (k may be
-%     `_`), tried in order. Evaluating a contract may apply definitions at
-%     most 10000 times; past that the search stops with
-%     not_in_fragment(contract_out_of_fuel) rather than guess.
+%     `_`), and under suc also `zero` or another (suc ...), as in
+%     (suc zero) and (suc (suc k)); tried in order. A definition is pure, so
+%     its value for first-order arguments it has had before (integers,
+%     true, false, lists of them) is reused within one contract's
+%     evaluation. Evaluating a contract may apply definitions at
+%     most 10000 times, not counting reused values; past that the search
+%     stops with not_in_fragment(contract_out_of_fuel) rather than guess.
 %
 % Inputs: boundary values and random ones. The option i64_range(Lo, Hi)
 % keeps every i64 input in Lo..Hi, for a function whose loop runs n times:
@@ -121,6 +125,7 @@
 :- use_module(library(yall)).
 :- use_module(library(option)).
 :- use_module(library(random)).
+:- use_module(library(assoc)).
 
 :- meta_predicate contract_search(+, +, 2, +, -), classify_input(+, +, 2, +, -),
                   classify_input(+, +, 2, +, +, -).
@@ -886,13 +891,17 @@ check_specs_names(Eqs, Imports) :-
            ;   fragment_error(not_imported(N))
            )),
     forall(( member(_-eq(Pats, Body), Eqs),
-             (   member(P, Pats), P = ctor(C, _)
+             (   member(P, Pats), pat_ctor(P, C)
              ;   specs_only_name(C), term_names(Body, Ns), memberchk(C, Ns)
              ) ),
            (   specs_ctor(C, _, M), memberchk('import'(M, C), Imports)
            ->  true
            ;   fragment_error(not_imported(C))
            )).
+
+% The constructors in a pattern, nested ones included.
+pat_ctor(ctor(C, _), C).
+pat_ctor(ctor(_, Args), C) :- member(A, Args), compound(A), pat_ctor(A, C).
 
 term_names(n(N), [N]) :- !.
 term_names(T, Ns) :-
@@ -953,9 +962,16 @@ pats([]) --> [].
 pat(nil) --> [name('[]')], !.
 pat(num(I)) --> [num(I, _)], !.
 pat(ctor(zero, [])) --> [name(zero)], !.
-pat(ctor(C, [X])) --> [p('(')], [name(C)], { specs_ctor(C, 1, _) }, pat_name(X), [p(')')], !.
+pat(ctor(C, [X])) --> [p('(')], [name(C)], { specs_ctor(C, 1, _) }, ctor_arg(C, X), [p(')')], !.
 pat(cons(X, Xs)) --> [p('(')], pat_name(X), [name('∷')], pat_name(Xs), [p(')')], !.
 pat(var(X)) --> pat_name(X).
+
+% A constructor's argument is a binder; under suc it may also be zero or
+% another (suc ...), so that (suc zero) and (suc (suc k)) are patterns (S2.4's
+% Fibonacci). A nested pattern is ctor(zero, []) or ctor(suc, [Arg]).
+ctor_arg(suc, ctor(zero, [])) --> [name(zero)], !.
+ctor_arg(suc, ctor(suc, [X])) --> [p('(')], [name(suc)], !, ctor_arg(suc, X), [p(')')].
+ctor_arg(_, X) --> pat_name(X).
 
 % A binder may not be named zero: the reader takes `zero` for the constructor,
 % so it can't also be a binder. (A binder named pos, suc or negsuc stays a
@@ -988,12 +1004,20 @@ eval_contract(Specs, fn(_, Params, Req, Ens, _), Args, Which, Holds) :-
         findall(P=A, nth1_pair(Params, Args, P, _, A), ParamEnv),
         findall(P=A, nth1_pair(Params, Args, P, slice(_), A), NowEnv),
         append([Extra, ParamEnv, [now(NowEnv)]], Env),
-        spec_fuel(Fuel),
-        b_setval(rattle_spec_fuel, Fuel),
-        catch(eval_antt(Term, Specs, Env, V), rattle_out_of_fuel,
-              fragment_error(contract_out_of_fuel)),
+        % Evaluated inside findall/3, which keeps only the value: the fuel and
+        % the table of reused values are global variables, and their old
+        % versions would otherwise stay on the trail for as long as the
+        % caller doesn't backtrack (a thousand evaluations in a row did).
+        findall(V0, eval_contract_term(Term, Specs, Env, V0), [V]),
         (   memberchk(V, [true, false]) -> Holds = V ; fragment_error(contract_not_a_proposition(V)) )
     ).
+
+eval_contract_term(Term, Specs, Env, V) :-
+    spec_fuel(Fuel),
+    b_setval(rattle_spec_fuel, Fuel),
+    empty_assoc(Memo0), b_setval(rattle_spec_memo, Memo0),
+    catch(eval_antt(Term, Specs, Env, V), rattle_out_of_fuel,
+          fragment_error(contract_out_of_fuel)), !.
 
 nth1_pair(Params, Args, P, T, A) :- nth1(I, Params, param(P, T)), nth1(I, Args, A).
 
@@ -1054,7 +1078,26 @@ call_prim(fits, [Bits, N], _, V) :- !,
     ( integer(Bits), integer(N) -> true ; fragment_error(fits_arguments) ),
     Least is -(1 << (Bits-1)), Greatest is (1 << (Bits-1)) - 1,
     ( N >= Least, N =< Greatest -> V = true ; V = false ).
+% A definition is pure, so its value for arguments it has had before is
+% taken from a table kept for one contract's evaluation (S2.4: FibNat calls
+% itself twice per step, and FibNat 92 would otherwise take about 10^19
+% applications). Only first-order arguments are kept: integers, true and
+% false, and lists of them. The fuel counts the applications evaluated, not
+% those read from the table.
 call_prim(spec(N), Args, Specs, V) :-
+    (   memo_key(Args)
+    ->  b_getval(rattle_spec_memo, Memo0),
+        (   get_assoc(N-Args, Memo0, V0)
+        ->  V = V0
+        ;   apply_spec(N, Args, Specs, V),
+            b_getval(rattle_spec_memo, Memo1),
+            put_assoc(N-Args, Memo1, V, Memo2),
+            b_setval(rattle_spec_memo, Memo2)
+        )
+    ;   apply_spec(N, Args, Specs, V)
+    ).
+
+apply_spec(N, Args, Specs, V) :-
     b_getval(rattle_spec_fuel, F0),
     (   F0 =< 0 -> throw(rattle_out_of_fuel) ; F is F0 - 1, b_setval(rattle_spec_fuel, F) ),
     memberchk(N-Eqs, Specs),
@@ -1062,6 +1105,12 @@ call_prim(spec(N), Args, Specs, V) :-
     ->  eval_antt(Body, Specs, Env, V)
     ;   fragment_error(no_equation_matches(N))
     ).
+
+memo_key(Args) :- maplist(first_order_value, Args).
+
+first_order_value(V) :- integer(V), !.
+first_order_value(V) :- is_bool(V), !.
+first_order_value(V) :- is_list(V), maplist(first_order_value, V).
 
 fold_step(F, Specs, X, Acc0, Acc) :-
     apply_value(F, Acc0, Specs, G), apply_value(G, X, Specs, Acc).
@@ -1079,11 +1128,15 @@ match_pat(var(X), A, Env, [X=A|Env]).
 match_pat(nil, [], Env, Env).
 match_pat(num(I), I, Env, Env).
 match_pat(ctor(zero, []), 0, Env, Env).
-match_pat(ctor(suc, [X]), I, Env0, Env) :- integer(I), I > 0, K is I - 1, match_pat(var(X), K, Env0, Env).
+match_pat(ctor(suc, [X]), I, Env0, Env) :- integer(I), I > 0, K is I - 1, match_arg(X, K, Env0, Env).
 match_pat(ctor(pos, [X]), I, Env0, Env) :- integer(I), I >= 0, match_pat(var(X), I, Env0, Env).
 match_pat(ctor(negsuc, [X]), I, Env0, Env) :- integer(I), I < 0, K is -I - 1, match_pat(var(X), K, Env0, Env).
 match_pat(cons(X, Xs), [H|T], Env0, Env) :-
     match_pat(var(X), H, Env0, Env1), match_pat(var(Xs), T, Env1, Env).
+
+% A constructor's argument: a binder, or a nested pattern (zero, suc ...).
+match_arg(X, A, Env0, Env) :- atom(X), !, match_pat(var(X), A, Env0, Env).
+match_arg(P, A, Env0, Env) :- match_pat(P, A, Env0, Env).
 
 binop(plus, A, B, V) :- integer(A), integer(B), !, V is A + B.
 binop(minus, A, B, V) :- integer(A), integer(B), !, V is A - B.
