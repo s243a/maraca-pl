@@ -304,7 +304,8 @@ conditions(Key, Facts, Result) :-
 % `return`, `break`, `continue`, call or `while`, and refuses the whole
 % function otherwise, so a complete parse is positive evidence of their
 % absence; that is the only reason no_exit(loop) and step_arith_only(loop)
-% are stated.
+% are stated. (step_arith_only(loop) also needs every literal, and every part
+% made of literals only, to be an i64.)
 
 %% extract(+Fn, +RtText, +SpecsText, +Specs, -Facts, -Parts)
 %  Parts = parts(Dir, Acc, InitTerm, X, Xs, Step, EnsuresTerm), Dir left or
@@ -394,7 +395,17 @@ expr_vars(op(_, L, R), Vs) :- expr_vars(L, A), expr_vars(R, B), append(A, B, Vs)
 
 arith_expr(var(_)).
 arith_expr(int(I)) :- i64_literal(I).
-arith_expr(op(Op, L, R)) :- memberchk(Op, [add, sub, mul]), arith_expr(L), arith_expr(R).
+arith_expr(op(Op, L, R)) :-
+    memberchk(Op, [add, sub, mul]), arith_expr(L), arith_expr(R),
+    ( constant_value(op(Op, L, R), V) -> i64_literal(V) ; true ).
+
+% The value of an expression made of literals only; fails for any other. rustc
+% refuses code with such a part outside i64 (its arithmetic_overflow lint), so
+% the rewrite claims nothing for it, even under a requires that admits only
+% inputs on which it never runs (dot's review of 89e1a29).
+constant_value(int(I), I).
+constant_value(op(Op, L, R), V) :-
+    constant_value(L, A), constant_value(R, B), arith(Op, A, B, V).
 
 %% T3's facts. The requires must be `specs.N Seed xs.now`, with Seed the
 %  loop's seed and xs its list, and N's resolved definition the prefix-fits

@@ -965,14 +965,17 @@ test_fib_rewrite_mutants :-
 %% G1: a step with more than one operation
 %% ============================================================
 
-% UnifyWeaver's golden files for five steps: Acc * 10 + H, Acc + H * H and
-% Acc * -2 - (H + 1) (left folds), and H + 10 * R1 and H - R1 * R1 (right).
+% UnifyWeaver's golden files for seven steps: Acc * 10 + H, Acc + H * H,
+% Acc * -2 - (H + 1) and Acc + H - (Acc + H) (left folds), and H + 10 * R1,
+% H - R1 * R1 and H * H (right).
 % g1_step(Name, TL, StepText): the loop theorem and the step in the code.
 g1_step(horner,           t1, "acc = acc * 10 + item;").
 g1_step(sum_squares,      t1, "acc += item * item;").
 g1_step(neg_affine,       t1, "acc = acc * -2 - (item + 1);").
+g1_step(cancel_pair,      t1, "acc = acc + item - (acc + item);").
 g1_step(poly_right,       t2, "acc = item + 10 * acc;").
 g1_step(sub_square_right, t2, "acc = item - acc * acc;").
+g1_step(head_square,      t2, "acc = item * item;").
 
 g1_expect(Name, Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
     check_fmt('G1: rewrite ~w (~w)', [Label, Name],
@@ -1036,6 +1039,15 @@ test_g1_mutants :-
     g1_expect(neg_affine, 'T3 does not apply when an intermediate has the literal without its sign',
         [], ["Fits 64 (total *ℤ (pos 0 -ℤ pos 2))"-"Fits 64 (total *ℤ pos 2)"], [],
         rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    % dot's review of 89e1a29: an operation that occurs twice is bounded twice.
+    % The rule with one of the two says the same, but the match is structural.
+    g1_expect(cancel_pair, 'T3 does not apply when a repeated intermediate value is listed once',
+        [], ["\n    × Fits 64 (total +ℤ x)"-""], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    % A right fold runs the whole suffix, even for a step that ignores its value.
+    g1_expect(head_square, 'T3 does not apply when the rule skips the values of the rest',
+        [], ["RightFitsMulItemItem base rest × Fits 64 (x *ℤ x)"-"Fits 64 (x *ℤ x)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t2(_)])),
     % (acc * -2 - item) + 1 is another tree, with other intermediate values.
     g1_expect(neg_affine, 'T3 does not apply when the code groups the step another way',
         ["acc * -2 - (item + 1)"-"acc * -2 - item + 1"], [], [],
@@ -1089,7 +1101,22 @@ test_g1_mutants :-
         rewrite(matched, [t1(_), t3(_)])),
     g1_expect(horner, 'T1 does not apply to a literal outside i64',
         ["acc * 10"-"acc * 9223372036854775808"], [], [],
-        rewrite(not_shown(does_not_apply(t1, [step_arith_only(loop)])), [])).
+        rewrite(not_shown(does_not_apply(t1, [step_arith_only(loop)])), [])),
+    % dot's review of 89e1a29: rustc refuses a part made of literals only that
+    % overflows, so T1 doesn't apply, though the matching rule (which admits
+    % only the empty list) and ensures are here.
+    g1_expect(horner, 'T1 does not apply to an overflowing part made of literals only',
+        ["acc * 10 + item"-"(9223372036854775807 + 1) * 0",
+         "λ total x. total *ℤ pos 10 +ℤ x"-"λ _ _. (pos 9223372036854775807 +ℤ pos 1) *ℤ pos 0"],
+        ["(x ∷ rest)"-"(_ ∷ rest)", "Fits 64 (total *ℤ pos 10)"-"Fits 64 (pos 9223372036854775807 +ℤ pos 1)",
+         "(total *ℤ pos 10 +ℤ x) rest"-"((pos 9223372036854775807 +ℤ pos 1) *ℤ pos 0) rest"], [],
+        rewrite(not_shown(does_not_apply(t1, [step_arith_only(loop)])), [])),
+    g1_expect(horner, 'matches the same step when the part made of literals fits',
+        ["acc * 10 + item"-"(9223372036854775806 + 1) * 0",
+         "λ total x. total *ℤ pos 10 +ℤ x"-"λ _ _. (pos 9223372036854775806 +ℤ pos 1) *ℤ pos 0"],
+        ["(x ∷ rest)"-"(_ ∷ rest)", "Fits 64 (total *ℤ pos 10)"-"Fits 64 (pos 9223372036854775806 +ℤ pos 1)",
+         "(total *ℤ pos 10 +ℤ x) rest"-"((pos 9223372036854775806 +ℤ pos 1) *ℤ pos 0) rest"], [],
+        rewrite(matched, [t1(_), t3(_)])).
 
 % `-` and digits is one literal, i64::MIN included; other negations are not read.
 test_g1_negative_literals :-
