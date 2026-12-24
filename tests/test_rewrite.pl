@@ -962,6 +962,234 @@ test_fib_rewrite_mutants :-
           rewrite_claim(R2, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
 
 %% ============================================================
+%% R6: the window loop of G2 (two calls, F1 op F2)
+%% ============================================================
+
+% UnifyWeaver's golden files for five predicates: F1 * F2 from 1, 2; Perrin's
+% sequence, decrements 2 and 3 from 3, 0, 2; F(N - 2) - F(N - 1) from -3, 5 at
+% 1 and 2; F1 - F2 from 0, 1, whose values repeat and so have no upper bound;
+% and F(N - 1) + F(N - 1) from 1.
+% window_case(Name, L, Bases, winrec's operation and lags, Hi)
+window_case(mul_fib,      0, [1, 2],    op(mul, 1, 2), 10).
+window_case(perrin,       0, [3, 0, 2], op(add, 2, 3), 155).
+window_case(sub_from_one, 1, [-3, 5],   op(sub, 2, 1), 89).
+window_case(period_six,   0, [0, 1],    op(sub, 1, 2), none).
+window_case(doubling,     0, [1],       op(add, 1, 1), 62).
+
+window_rewrite(Name, CodeEdits, SpecsEdits, Opts, Report) :-
+    golden_rt(Name, Code0), golden_specs(Name, Specs0),
+    foldl(edit, CodeEdits, Code0, Code),
+    foldl(edit, SpecsEdits, Specs0, Specs),
+    rewrite_check(Code, Specs, Opts, Report).
+
+window_expect(Name, Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    format(atom(T), 'Rattle: rewrite ~w (~w/2)', [Label, Name]),
+    check(T,
+        ( window_rewrite(Name, CodeEdits, SpecsEdits, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format('  expected ~q,~n  got ~q~n', [Pattern, R]), fail
+          ) )).
+
+window_t7(Name, Label, CodeEdits, Conds) :-
+    window_expect(Name, Label, CodeEdits, [], [], rewrite(not_shown(does_not_apply(t7, Conds)), [])).
+window_specs(Name, Label, SpecsEdits, Conds) :-
+    window_expect(Name, Label, [], SpecsEdits, [], rewrite(not_shown(does_not_apply(t7_specs, Conds)), [t7(_)])).
+
+test_window_rewrite_check :-
+    forall(window_case(Name, L, Bs, op(Op, A, B), _),
+        check_fmt('Rattle: rewrite of ~w/2 by T7 matches its ensures', [Name],
+            ( window_rewrite(Name, [], [], [], R),
+              Want = from_nat(n(n), lam(k, app(winrec(Op, num(A), num(B), num(L), Bs), n(k)))),
+              R == rewrite(matched, [t7(Want), t7_specs(Want)]),
+              rewrite_claim(R, "rewrite matched under checker rules; not Rattle-proved") ))),
+    % The equations below the first index are outside the requires.
+    window_expect(sub_from_one, 'matches with another value below the first index',
+        [], ["Nat zero = pos 0"-"Nat zero = pos 7"], [], rewrite(matched, _)),
+    window_expect(period_six, 'matches with a bound far past the repeat',
+        ["pos 0 ≤ℤ n }"-"pos 0 ≤ℤ n × n ≤ℤ pos 100000000000000000000 }"], [], [], rewrite(matched, _)),
+    window_expect(mul_fib, 'matches when the bound is the first index, and the loop never runs',
+        ["pos 10 }"-"pos 0 }"], [], [], rewrite(matched, _)).
+
+test_window_samples :-
+    forall(window_case(Name, L, _, _, Hi),
+        check_fmt('Rattle: T7 agrees with the ~w/2 code and specs', [Name],
+            ( golden_rt(Name, Rt), golden_specs(Name, Sp),
+              theorem_samples(Rt, Sp, [], R),
+              (   Hi == none
+              ->  R == samples(stats(22, 20), [], sampled(range(0, 19), edges([-9223372036854775808, -1])))
+              ;   Held is Hi - L + 1, R = samples(stats(_, Held), [], checked(every(L, Hi), edges(_)))
+              ),
+              sample_outcome(R, 0, _) ))),
+    forall(member(Name-M-K, [mul_fib-t7_off_by_one-t7, period_six-t7_off_by_one-t7,
+                             sub_from_one-t7_swapped-t7, period_six-t7_swapped-t7,
+                             perrin-t7_specs_other_base-t7_specs, doubling-t7_specs_other_base-t7_specs]),
+        check_fmt('Rattle: sampling catches the wrong theorem ~w on ~w/2', [M, Name],
+            ( golden_rt(Name, Rt2), golden_specs(Name, Sp2),
+              theorem_samples(Rt2, Sp2, [mutate(M)], R2),
+              R2 = samples(_, Ms, _), memberchk(mismatch(K, _, _), Ms),
+              sample_outcome(R2, 1, _) ))).
+
+% The walk: the bound, the cap, and a value that leaves i64 only past the bound.
+test_window_walk :-
+    window_t7(mul_fib, 'T7 does not apply when the requires admits one more n', ["pos 10 }"-"pos 11 }"], [values_fit(window)]),
+    window_t7(sub_from_one, 'T7 does not apply when the requires admits one more n', ["pos 89 }"-"pos 90 }"], [values_fit(window)]),
+    window_t7(perrin, 'T7 does not apply without the upper bound', [" × n ≤ℤ pos 155"-""], [values_fit(window)]),
+    window_t7(perrin, 'T7 does not apply with a bound past the cap',
+        ["pos 155"-"pos 100000000000000000000"], [values_fit(window)]),
+    % A value outside i64 that no admitted n evaluates doesn't count.
+    window_expect(doubling, 'matches from 2^62 when the requires admits only the first index',
+        ["prev1: i64 = 1;"-"prev1: i64 = 4611686018427387904;", "pos 62 }"-"pos 0 }"],
+        ["Nat zero = pos 1"-"Nat zero = pos 4611686018427387904"], [], rewrite(matched, _)),
+    window_t7(doubling, 'T7 does not apply from 2^62 when the requires admits the next index',
+        ["prev1: i64 = 1;"-"prev1: i64 = 4611686018427387904;", "pos 62 }"-"pos 1 }"], [values_fit(window)]),
+    % With no bound the walk stops at the first repeat, and past 1000 steps
+    % nothing is shown. Signs multiplied two at a time repeat late: s m =
+    % s (m - 2) * s (m - 11) after 2047 steps, s m = s (m - 5) * s (m - 9)
+    % after 511.
+    check('Rattle: T7 is not shown when the window takes more than 1000 steps to repeat',
+        ( window_signs(11, 2, Code, Specs),
+          rewrite_check(Code, Specs, [], R),
+          R == rewrite(not_shown(does_not_apply(t7, [walk_within_cap(window)])), []) )),
+    check('Rattle: T7 matches the same shape when it repeats within 1000 steps',
+        ( window_signs(9, 5, Code2, Specs2),
+          rewrite_check(Code2, Specs2, [], R2), R2 = rewrite(matched, _),
+          theorem_samples(Code2, Specs2, [], S2),
+          S2 = samples(stats(_, H2), [], sampled(range(0, Q2), _)), H2 =:= Q2 + 1, Q2 > 500 )).
+
+% window_signs(+K, +A, -Code, -Specs): s m = s (m - A) * s (m - K), from -1 and
+% then ones.
+window_signs(K, A, Code, Specs) :-
+    K1 is K - 1, K2 is K - 2,
+    findall(S, ( between(0, K1, I), J is K - I, sign_at(I, V), format(string(S), "    let mut w~d: i64 = ~d;\n", [J, V]) ), Lets),
+    findall(S, ( between(1, K1, I), J is K + 1 - I, J1 is J - 1, format(string(S), "        w~d = w~d;\n", [J, J1]) ), Shifts),
+    findall(S, ( between(0, K2, I), sign_at(I, V), format(string(S), "if n == ~d { ~d } else ", [I, V]) ), Ifs),
+    maplist(atomics_to_string, [Lets, Shifts, Ifs], [LT, ST, IT]),
+    format(string(Code), "pub fn signs(n: i64) -> i64\n    requires { pos 0 ≤ℤ n }\n    ensures { result ≡ specs.SSpec n }\n{\n~s    for _ in ~d..=n {\n        let next: i64 = w~d * w~d;\n~s        w1 = next;\n    }\n    ~s{ w1 }\n}\n",
+           [LT, K, A, K, ST, IT]),
+    findall(S, ( between(0, K1, I), sucs(I, "zero", P), sign_at(I, V),
+                 ( V < 0 -> Z = "pos 0 -ℤ pos 1" ; Z = "pos 1" ), format(string(S), "SNat ~s = ~s\n", [P, Z]) ), Eqs),
+    atomics_to_string(Eqs, ET), sucs(K, "k", PK), KA is K - A, sucs(KA, "k", PA),
+    format(string(Specs), "from Prim.Native.Nat use suc, zero, ℕ\nfrom RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌, ◌-ℤ◌\n\npub SNat : ℕ → ℤ\n~sSNat ~s = SNat ~s *ℤ SNat k\n\npub SSpec : ℤ → ℤ\nSSpec (pos k) = SNat k\nSSpec (negsuc _) = pos 0\n",
+           [ET, PK, PA]).
+
+sign_at(0, -1) :- !.
+sign_at(_, 1).
+sucs(0, B, B) :- !.
+sucs(I, B, S) :- I1 is I - 1, sucs(I1, B, S1), format(string(S), "(suc ~s)", [S1]).
+
+test_window_mutants :-
+    % The code.
+    window_t7(mul_fib, 'T7 does not apply to a state that is not mut',
+        ["let mut prev2: i64 = 1;"-"let prev2: i64 = 1;"], [init_literals(window)]),
+    window_t7(mul_fib, 'T7 does not apply to a start value outside i64',
+        ["let mut prev2: i64 = 1;"-"let mut prev2: i64 = 9223372036854775808;"], [init_literals(window)]),
+    window_t7(mul_fib, 'T7 does not apply to a start value that is the parameter',
+        ["let mut prev2: i64 = 1;"-"let mut prev2: i64 = n;"], [init_literals(window)]),
+    window_t7(mul_fib, 'T7 does not apply to a loop that starts below the window',
+        ["for _ in 2..=n"-"for _ in 1..=n"], [window_range(loop)]),
+    window_t7(mul_fib, 'T7 does not apply to a loop that starts later than its requires and tail say',
+        ["for _ in 2..=n"-"for _ in 3..=n"], [early_results(window), requires_bounds(window)]),
+    window_t7(mul_fib, 'T7 does not apply to a loop that binds its index',
+        ["for _ in 2..=n"-"for i in 2..=n"], [window_range(loop)]),
+    window_t7(perrin, 'T7 does not apply when two shifts come in the other order',
+        ["prev3 = prev2;\n        prev2 = prev1;"-"prev2 = prev1;\n        prev3 = prev2;"], [window_step(loop)]),
+    window_t7(perrin, 'T7 does not apply when a shift is missing',
+        ["        prev3 = prev2;\n"-""], [window_step(loop)]),
+    window_t7(mul_fib, 'T7 does not apply to a step with a literal',
+        ["prev1 * prev2"-"prev1 * 2"], [window_step(loop)]),
+    window_t7(mul_fib, 'T7 does not apply to a step with two operations',
+        ["prev1 * prev2"-"prev1 * prev2 + prev1"], [window_step(loop)]),
+    window_t7(perrin, 'T7 does not apply when the tail gives another start value',
+        ["if n == 1 { 0 }"-"if n == 1 { 1 }"], [early_results(window)]),
+    window_t7(perrin, 'T7 does not apply when the tail tests another index',
+        ["if n == 1 { 0 }"-"if n == 2 { 0 }"], [early_results(window)]),
+    window_t7(perrin, 'T7 does not apply when the tail misses a branch',
+        [" else if n == 1 { 0 }"-""], [early_results(window)]),
+    window_t7(perrin, 'T7 does not apply when the tail ends with an older value',
+        ["else { prev1 }"-"else { prev2 }"], [early_results(window)]),
+    window_t7(perrin, 'T7 does not apply when the tail compares with <=',
+        ["if n == 0 { 3 }"-"if n <= 0 { 3 }"], [early_results(window)]),
+    window_t7(mul_fib, 'T7 does not apply when the step\'s let is named like a state variable',
+        ["let next: i64 = prev1 * prev2;"-"let prev1: i64 = prev1 * prev2;", "prev1 = next;"-"prev1 = prev1;"],
+        [names_distinct(window)]),
+    window_t7(mul_fib, 'T7 does not apply to a second parameter',
+        ["pub fn mul_fib(n: i64)"-"pub fn mul_fib(n: i64, m: i64)"], [window_signature(fn)]),
+    window_t7(sub_from_one, 'T7 does not apply when the requires starts below the first index',
+        ["pos 1 ≤ℤ n"-"pos 0 ≤ℤ n"], [requires_bounds(window)]),
+    window_t7(mul_fib, 'T7 does not apply without the lower bound',
+        ["pos 0 ≤ℤ n × "-""], [requires_bounds(window)]),
+    window_t7(mul_fib, 'T7 does not apply without a requires',
+        ["    requires { pos 0 ≤ℤ n × n ≤ℤ pos 10 }\n"-""], [requires_bounds(window)]),
+    % Another step or start value is a sound loop with other specs.
+    window_expect(sub_from_one, 'does not match with the step\'s operands exchanged',
+        ["prev2 - prev1"-"prev1 - prev2"], [], [], rewrite(not_shown(no_match(_, _)), [t7(_), t7_specs(_)])),
+    window_expect(mul_fib, 'does not match with + for *',
+        ["prev1 * prev2"-"prev1 + prev2"], [], [], rewrite(not_shown(no_match(_, _)), [t7(_), t7_specs(_)])),
+    window_expect(perrin, 'does not match with another decrement',
+        ["prev2 + prev3"-"prev1 + prev3", "pos 155"-"pos 60"], [], [], rewrite(not_shown(no_match(_, _)), [t7(_), t7_specs(_)])),
+    % The specs.
+    window_expect(perrin, 'does not match when a base value differs',
+        [], ["(suc zero)) = pos 2"-"(suc zero)) = pos 3"], [], rewrite(not_shown(no_match(_, _)), [t7(_), t7_specs(_)])),
+    window_expect(sub_from_one, 'does not match when a negative base value loses its sign',
+        [], ["pos 0 -ℤ pos 3"-"pos 3"], [], rewrite(not_shown(no_match(_, _)), [t7(_), t7_specs(_)])),
+    window_specs(mul_fib, 'T7 specs side does not apply to a missing base equation',
+        ["TwoCallMulLag1Lag2At0Lit1Lit2Nat (suc zero) = pos 2\n"-""], [window_recurrence_def]),
+    window_specs(mul_fib, 'T7 specs side does not apply to a base equation given twice',
+        ["Nat (suc zero) = pos 2\n"-"Nat (suc zero) = pos 2\nTwoCallMulLag1Lag2At0Lit1Lit2Nat (suc zero) = pos 2\n"], [window_recurrence_def]),
+    window_specs(sub_from_one, 'T7 specs side does not apply to a step that reads below the first index',
+        ["(suc (suc (suc k))) = TwoCallSubLag2Lag1At1Neg3Lit5Nat (suc k)"-
+         "(suc (suc (suc k))) = TwoCallSubLag2Lag1At1Neg3Lit5Nat k"], [window_recurrence_def]),
+    window_specs(mul_fib, 'T7 specs side does not apply when a binder hides pos',
+        ["(suc (suc k)) = TwoCallMulLag1Lag2At0Lit1Lit2Nat (suc k) *ℤ TwoCallMulLag1Lag2At0Lit1Lit2Nat k"-
+         "(suc (suc pos)) = TwoCallMulLag1Lag2At0Lit1Lit2Nat (suc pos) *ℤ TwoCallMulLag1Lag2At0Lit1Lit2Nat pos"], [window_recurrence_def]),
+    window_specs(mul_fib, 'T7 specs side does not apply when a negative n gives pos 1',
+        ["Spec (negsuc _) = pos 0"-"Spec (negsuc _) = pos 1"], [sign_split_def]),
+    window_specs(mul_fib, 'T7 specs side does not apply when the Nat definition has another signature',
+        ["Nat : ℕ → ℤ"-"Nat : ℤ → ℤ"], [def_signatures_match]),
+    window_specs(mul_fib, 'T7 specs side does not apply when *ℤ comes from another module',
+        ["ℤ, ◌*ℤ◌"-"ℤ\nfrom Other.Integer use ◌*ℤ◌"], [int_names_resolved]),
+    window_expect(mul_fib, 'T7 specs side is unknown when the *ℤ import is missing',
+        [], ["ℤ, ◌*ℤ◌"-"ℤ"], [], rewrite(not_shown(unknown(t7_specs, [int_names_resolved])), [t7(_)])),
+    check('Rattle: T7 specs side is unknown when a negative base value has no -ℤ import',
+        ( window_signs(3, 1, Code, Specs0), edit(", ◌-ℤ◌"-"", Specs0, Specs),
+          rewrite_check(Code, Specs0, [], R0), R0 = rewrite(matched, _),
+          rewrite_check(Code, Specs, [], R1),
+          R1 = rewrite(not_shown(unknown(t7_specs, [int_names_resolved])), [t7(_)]) )),
+    window_expect(mul_fib, 'T7 specs side does not apply when the ensures names the Nat definition',
+        ["Lit2Spec n"-"Lit2Nat n"], [], [], rewrite(not_shown(does_not_apply(t7_specs, [sign_split_def|_])), [t7(_)])),
+    % The extractor's facts.
+    window_expect(mul_fib, 'T7 is unknown when the extractor misses a fact',
+        [], [], [drop_facts([window_step(loop)])], rewrite(not_shown(unknown(t7, [window_step(loop)])), [])),
+    window_expect(mul_fib, 'is a checker error when a fact is stated both ways',
+        [], [], [extra_facts([known_false(values_fit(window))])], checker_error(conflict(values_fit(window)))),
+    window_expect(mul_fib, 'is a checker error when facts are claimed for a step the code does not have',
+        ["prev1 * prev2"-"prev1 * 2"], [],
+        [drop_facts([known_false(window_step(loop))]),
+         extra_facts([window_step(loop), walk_within_cap(window), values_fit(window)])],
+        checker_error(facts_without_shape(t7))).
+
+% The reader's `==` and tail `if`: what it runs, and what it refuses.
+if_fn(Body, Text) :- format(string(Text), "pub fn f(n: i64) -> i64\n{\n~s\n}\n", [Body]).
+if_run(Body, N, Outcome) :- if_fn(Body, Text), rt_function(Text, Fn), run_function(Fn, [N], [], Outcome).
+if_refused(Body, Why) :-
+    if_fn(Body, Text), catch(( rt_function(Text, Fn), run_function(Fn, [1], [], _), W = none ), rattle_fragment(W), true),
+    ( W = not_in_fragment(Why) -> true ; format('  ~q~n', [W]), fail ).
+
+test_tail_if :-
+    check('Rattle: the search runs a tail if, and only the branch taken',
+        ( Body = "    if n == 0 { 7 } else if n <= 3 { n * 2 } else { n * 9223372036854775807 }",
+          if_run(Body, 0, returned(7)), if_run(Body, 3, returned(6)), if_run(Body, -5, returned(-10)),
+          if_run(Body, 4, panic(overflow(mul))) )),
+    check('Rattle: a tail if is refused with an i64 condition, two types, no else, a chained ==, or outside the tail',
+        ( if_refused("    if n { 1 } else { 2 }", if_condition_type(i64)),
+          if_refused("    if n == 0 { 1 } else { n == 1 }", if_branch_types(i64, bool)),
+          if_refused("    if n == 0 { n == 1 } else { true }", return_type_mismatch(i64, bool)),
+          if_refused("    if n == 0 { 1 }", _),
+          if_refused("    if n == 0 == true { 1 } else { 2 }", chained_comparison),
+          if_refused("    let x: i64 = if n == 0 { 1 } else { 2 };\n    x", _),
+          if_refused("    if n == 0 { let x: i64 = 1; x } else { 2 }", _) )).
+
+%% ============================================================
 %% G1: a step with more than one operation
 %% ============================================================
 
@@ -1164,6 +1392,11 @@ test(fib_match)             :- no_failures(test_fib_rewrite_check).
 test(fib_samples)           :- no_failures(test_fib_theorem_samples).
 test(fib_mutants)           :- no_failures(test_fib_rewrite_mutants).
 test(fib_other_seeds)       :- no_failures(test_fib_other_seeds).
+test(window_match)          :- no_failures(test_window_rewrite_check).
+test(window_samples)        :- no_failures(test_window_samples).
+test(window_walk)           :- no_failures(test_window_walk).
+test(window_mutants)        :- no_failures(test_window_mutants).
+test(tail_if)               :- no_failures(test_tail_if).
 
 :- end_tests(rewrite_check).
 
@@ -1334,6 +1567,16 @@ test(two_value_loop_matched) :-
     Lines = [L1, L2|_],
     assertion(sub_string(L1, 0, _, _, "matched: ")),
     assertion(sub_string(L2, 0, _, _, "samples: no mismatch on every n the requires allows, 0..92")).
+
+% The window loop with a bound and without one.
+test(window_loop_matched) :-
+    forall(member(Name-Want, [sub_from_one-"samples: no mismatch on every n the requires allows, 1..89",
+                              period_six-"samples: no mismatch on 22 sampled inputs, n in 0..19"]),
+           ( run_fixture(['--samples'], Name, Code, Out),
+             assertion(Code == 0),
+             split_string(Out, "\n", "", [L1, L2|_]),
+             assertion(sub_string(L1, 0, _, _, "matched: ")),
+             assertion(sub_string(L2, 0, _, _, Want)) )).
 
 test(unsupported_not_shown) :-
     run_fixture([], factorial, Code, Out),
