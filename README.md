@@ -86,7 +86,8 @@ the same with `set_prolog_flag(table_space, Bytes)`.
 ## Rewrite checks
 
 `scripts/rewrite_check.pl` goes one step past syntax for a small fragment:
-the accumulator folds that UnifyWeaver's Rattle target generates, and the
+the folds that UnifyWeaver's Rattle target generates (left or right, with any
+step of `+`, `-` and `*` over the accumulator, the item and literals), the
 loop that flips a bool `n` times for a pair of mutually recursive
 predicates such as `is_even/1` and `is_odd/1`, and the loop over two running
 values for Fibonacci (`test_fib/2`).
@@ -98,9 +99,10 @@ swipl scripts/rewrite_check.pl --samples path/to/file.rt path/to/specs/Lib.antt
 
 It checks the syntax of both files, then rewrites the function with named
 theorems (a loop becomes a fold with a lambda, and checked i64 arithmetic
-becomes integer arithmetic only under a requires that keeps every running
-value in range) and compares the result with its `ensures`. For the flip loop, the loop
-becomes a case split on the sign of `n` and the specs' mutual pair becomes
+becomes integer arithmetic only under a requires that keeps every value the
+loop evaluates in range, the intermediate values of a step included) and
+compares the result with its `ensures`. For the flip loop, the loop becomes a
+case split on the sign of `n` and the specs' mutual pair becomes
 the same case split. For the two-value loop, the loop becomes the value
 of a two-term recurrence, under a requires that bounds `n` so that the loop
 never computes a value outside i64, and the specs' recurrence becomes the
