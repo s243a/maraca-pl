@@ -2,7 +2,7 @@
 % SPDX-License-Identifier: Apache-2.0
 % Copyright (c) 2025 John William Creighton (@s243a)
 %
-% rewrite_check.pl - rewrite check for generated Rattle contracts (slices R1, R2, R3, R5)
+% rewrite_check.pl - rewrite check for generated Rattle contracts (slices R1, R2, R3, R5, R6)
 %
 % Design: docs/proposals/RATTLE_REWRITE_PROOFS.md in UnifyWeaver
 % (https://github.com/s243a/UnifyWeaver). This module rewrites the
@@ -92,6 +92,48 @@
 %      induction on k, two steps at a time), so under the requires
 %      specs.P n ≡ on_nat n (λ k. linrec B0 B1 k).
 %   The two sides match when S0 = B0 and S1 = B1.
+% R6 (G2's two-call recursions, F1 op F2) covers the window loop: K state
+% variables w1, ..., wK (K at least 1), oldest first,
+%     let mut w1: i64 = B0; ... let mut wK: i64 = B(K-1);
+%     for _ in M..=n { let t: i64 = wi op wj; w1 = w2; ...; wK = t; }
+%     if n == L { B0 } else if n == L + 1 { B1 } ... else { wK }
+% with M = L + K at most 8, op one of +, - and *, the B's literals, n an i64
+% parameter, the `if` chain one branch for each of the first K - 1 values
+% (so just `wK` when K is 1), and a requires exactly `pos L ≤ℤ n × n ≤ℤ pos H`,
+% or `pos L ≤ℤ n` alone. One theorem, applied to each side:
+%   T7 window loop to recurrence. Write s for the sequence from L with
+%      s (L + i) = Bi for i < K, and s m = s (m - a) op s (m - b) for m at
+%      least M, where a = K + 1 - i and b = K + 1 - j are how far back wi and
+%      wj are (their lags, so 1 for wK), op's operands in the code's order.
+%      Before the step for m the window is s (m - K), ..., s (m - 1), from
+%      the start values at m = M, and the step makes it s (m - K + 1), ...,
+%      s m. So for n at least M - 1 the loop ends with wK = s n; for a
+%      smaller n it doesn't run and the chain returns s n = B(n - L). The
+%      step's one checked operation gives s m, so the values evaluated are
+%      s M, ..., s n and never s (n + 1). They must all fit in i64 for every n
+%      the requires allows (values_fit): the checker walks the sequence up to
+%      H, or, when there is no H or it is far, until a whole window comes
+%      again, after which nothing new can appear (F1 - F2 from 0 and 1 has
+%      period 6; the whole window, in order, is the recurrence's state, so one
+%      value that comes again is not enough). This shows that no operation
+%      leaves i64, not that the loop ends soon: it still runs n - M + 1 times.
+%      At most 1000 steps are walked (walk_within_cap); a
+%      sequence that neither ends nor repeats by then is "not shown".
+%      Under the requires the result is
+%      `from_nat n (λ k. winrec op a b L [B0, ...] k)`, s n for n = pos k.
+%      (from_nat and winrec are the checker's notation, not AnTT names.)
+%   T7's specs side. If the ensures is `result ≡ specs.P n`, P's resolved
+%      definition is
+%          P (pos k) = PN k;  P (negsuc _) = pos 0
+%      and PN has one equation for each index below M, written zero,
+%      (suc zero), (suc (suc zero)), ..., each a ℤ literal, and the step
+%          PN (suc^M k) = PN (suc^(M-a) k) opℤ PN (suc^(M-b) k)
+%      with a and b from 1 to K, so that the step never reads an index below
+%      L: then PN k is s k for every k at least L, by induction on k. The
+%      equations below L are outside the requires and may hold any literal.
+%      A literal is `pos B`, or `pos 0 -ℤ pos B` for a negative one.
+%   The two sides match when op, a, b and the start values are the same, the
+%   operands in the same order (for + and * too, though it wouldn't matter).
 % The rewritten term must equal the `ensures` right-hand side after renaming
 % bound variables. Anything else is "not shown", never "not equivalent": the
 % checker did not establish the claim, either way. It may be a limit of the
@@ -116,7 +158,9 @@
 % the same panic as running the code, and under the requires T3's ℤ fold must
 % equal it; T5's case split must equal running the code, and T6's must equal
 % the specs' value; T4's sequence value must equal running the code, and
-% the specs' must make the ensures hold, on every n the requires allows.
+% the specs' must make the ensures hold, on every n the requires allows;
+% T7's likewise, on every n up to H, or without one on every n through the
+% first repeat of the window.
 % Sampling a theorem shows it on those inputs only.
 %
 % A file with several functions is checked one function at a time, named by
@@ -133,6 +177,7 @@
 :- use_module(library(yall)).
 :- use_module(library(option)).
 :- use_module(library(random)).
+:- use_module(library(assoc)).
 :- use_module(contract_search, [rt_function/2, rt_function/3, run_function/4, eval_contract/5,
                                 i64_range_option/2,
                                 antt_term/2, specs_defs/2, rt_imports/2,
@@ -151,7 +196,8 @@
 %    checker_error(conflict(Fact))
 %    not_in_fragment(What)
 %  Steps lists the rewrites made: t1(Term) or t2(Term), then t3(Term); or
-%  t5(Term), then t6(Term); or t4(Term), then t4_specs(Term).
+%  t5(Term), then t6(Term); t4(Term), then t4_specs(Term); or t7(Term), then
+%  t7_specs(Term).
 %  Options: function(Name), the function to check in a file that has several;
 %  and test hooks for the extractor: drop_facts(Fs) removes facts the
 %  extractor stated, extra_facts(Fs) adds facts; both default to [].
@@ -176,6 +222,8 @@ rewrite_check_(RtText, SpecsText, Options, Report) :-
     ->  run_flip_theorems(Facts, Parts, Report)
     ;   Parts = two_value(_)
     ->  run_two_value_theorems(Facts, Parts, Report)
+    ;   Parts = window(_)
+    ->  run_window_theorems(Facts, Parts, Report)
     ;   run_theorems(Facts, Parts, Report)
     ).
 
@@ -185,15 +233,18 @@ option_function(RtText, Options, Fn) :-
     ;   rt_function(RtText, Fn)
     ).
 
-% The flip loop (R5) or the two-value loop (R3) when the body has its
-% outline, else the folds (R1, R2).
+% The flip loop (R5), the window loop (R6) or the two-value loop (R3) when the
+% body has its outline, else the folds (R1, R2).
 extract_any(Fn, RtText, SpecsText, Specs, Facts, Parts) :-
     (   flip_extract(Fn, SpecsText, Specs, Facts0, Parts0)
+    ->  Facts = Facts0, Parts = Parts0
+    ;   window_extract(Fn, SpecsText, Specs, Facts0, Parts0)
     ->  Facts = Facts0, Parts = Parts0
     ;   two_value_extract(Fn, SpecsText, Specs, Facts0, Parts0)
     ->  Facts = Facts0, Parts = Parts0
     ;   extract(Fn, RtText, SpecsText, Specs, Facts1, Parts),
-        Facts = [known_false(loop_shape(flip_loop)), known_false(loop_shape(two_value_loop))|Facts1]
+        Facts = [known_false(loop_shape(flip_loop)), known_false(loop_shape(two_value_loop)),
+                 known_false(loop_shape(window_loop))|Facts1]
     ).
 
 % The loop theorem is T1 for a left fold and T2 for a right fold (the loop
@@ -259,6 +310,14 @@ side_conditions(t4, [loop_shape(two_value_loop), two_value_signature(fn), names_
                      stops_before_next(two_value)]).
 side_conditions(t4_specs, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
                            recurrence_def, int_names_resolved, def_signatures_match,
+                           prelude_names_unshadowed]).
+
+side_conditions(t7, [loop_shape(window_loop), window_signature(fn), names_distinct(window),
+                     init_literals(window), window_range(loop), window_step(loop), no_exit(loop),
+                     early_results(window), requires_bounds(window), walk_within_cap(window),
+                     values_fit(window)]).
+side_conditions(t7_specs, [ensures_is_result_equation, ensures_spec_of_param, sign_split_def,
+                           window_recurrence_def, int_names_resolved, def_signatures_match,
                            prelude_names_unshadowed]).
 
 loop_conditions([names_distinct(loop), assigns_only(loop, acc), no_exit(loop),
@@ -652,7 +711,8 @@ flip_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts, flip(f(N, S
     fact_if(( N \== none, Tail == and(le(int(0), var(N)), var(S)) ), result_guard(flip), F5),
     flip_compare_facts(Params, N, Ens, SpecsText, Specs, C, F6),
     append([[loop_shape(flip_loop), known_false(loop_shape(left_fold)),
-             known_false(loop_shape(right_fold)), known_false(loop_shape(two_value_loop)), F0, F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
+             known_false(loop_shape(right_fold)), known_false(loop_shape(two_value_loop)),
+             known_false(loop_shape(window_loop)), F0, F1, F2, F3, F4, no_exit(loop), F5], F6], Facts).
 
 % T6's facts: the ensures is `result ≡ specs.P n` with n the loop's
 % parameter; P splits n by sign into PN and false; PN and a QN are a mutual
@@ -837,6 +897,7 @@ two_value_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts,
     two_value_bound_facts(Req, N, Seq, Hi, F6),
     two_value_compare_facts(Params, N, Ens, SpecsText, Specs, SpecSeq, F7),
     append([[loop_shape(two_value_loop), known_false(loop_shape(flip_loop)),
+             known_false(loop_shape(window_loop)),
              known_false(loop_shape(left_fold)), known_false(loop_shape(right_fold)),
              F0, F1, F2, F3, F4, no_exit(loop), F5], F6, F7], Facts).
 
@@ -1040,6 +1101,347 @@ two_value_sample_check(Specs, Fn, seq(S0, S1), seq(B0, B1), Mutate, N, Code, F0,
         (   Holds == true -> F = F1 ; F = [mismatch(t4_specs, [N], specs_differ(seq(VS)))|F1] ).
 
 %% ============================================================
+%% R6: the window loop of G2 (two calls, F1 op F2)
+%% ============================================================
+
+%% window_extract(+Fn, +SpecsText, +Specs, -Facts, -Parts)
+%  Succeeds when the body is one or more `let ... i64 ...;`, `for ... in
+%  ..=... { ... }` and a tail, in the window loop's outline: with one let,
+%  a loop body of a let and an assignment; with more, a tail `if`. (Two lets
+%  and another tail is the two-value loop's outline.) Each part of the exact
+%  shape is then a fact or its known_false. Parts = window(w(N, Seq, Walk,
+%  SpecSeq)): the range's parameter; Seq = seq(L, Bs, op(Op, A, B)), the first
+%  index, the K start values, the operation and its operands' lags;
+%  SpecSeq the same from the ensures' recurrence; and Walk = to(H), the walk
+%  reached the requires' bound, or repeats(Q), the window that ends at Q is
+%  one that came before. none where not known.
+window_extract(fn(_, Params, Req, Ens, Body), SpecsText, Specs, Facts,
+               window(w(N, Seq, Walk, SpecSeq))) :-
+    append(Lets, [range_for(X, Lo, HiE, LoopBody), tail(Tail)], Body),
+    Lets \== [],
+    forall(member(S, Lets), S = let(_, _, _)),
+    (   Lets = [_] -> LoopBody = [let(_, _, _), assign(_, _, _)] ; Tail = if(_, _, _) ),
+    length(Lets, K),
+    findall(W, member(let(W, _, _), Lets), Ws),
+    fact_if(Params = [param(_, i64)], window_signature(fn), F0),
+    (   HiE = var(N0), memberchk(param(N0, i64), Params) -> N = N0 ; N = none ),
+    (   LoopBody = [let(T0, _, _)|_] -> T = T0 ; T = none ),
+    findall(PN, member(param(PN, _), Params), PNames),
+    append([T|Ws], PNames, Names),
+    fact_if(( T \== none, distinct_names(Names) ), names_distinct(window), F1),
+    (   findall(B, ( member(let(_, mut, int(B)), Lets), i64_literal(B) ), Bs0), length(Bs0, K)
+    ->  Bs = Bs0, F2 = init_literals(window)
+    ;   Bs = none, F2 = known_false(init_literals(window))
+    ),
+    window_max_start(MaxM),
+    (   X == '_', Lo = int(M), M >= K, M =< MaxM, N \== none
+    ->  L is M - K, F3 = window_range(loop)
+    ;   L = none, F3 = known_false(window_range(loop))
+    ),
+    (   window_step(LoopBody, Ws, K, Step0)
+    ->  Step = Step0, F4 = window_step(loop)
+    ;   Step = none, F4 = known_false(window_step(loop))
+    ),
+    (   ( L == none ; Bs == none )               % nothing to compare the chain with
+    ->  F5 = []
+    ;   last(Ws, WK),
+        fact_if(window_tail(Tail, N, L, Bs, WK), early_results(window), F5a), F5 = [F5a]
+    ),
+    (   L \== none, Bs \== none, Step \== none -> Seq = seq(L, Bs, Step) ; Seq = none ),
+    window_bound_facts(Req, N, L, Seq, Walk, F6),
+    window_compare_facts(Params, N, L, K, Ens, SpecsText, Specs, SpecSeq, F7),
+    append([[loop_shape(window_loop), known_false(loop_shape(two_value_loop)),
+             known_false(loop_shape(flip_loop)),
+             known_false(loop_shape(left_fold)), known_false(loop_shape(right_fold)),
+             F0, F1, F2, F3, F4, no_exit(loop)], F5, F6, F7], Facts).
+
+% The loop's first index is at most 8, UnifyWeaver's own limit: the specs need
+% an equation for each index below it, and larger patterns were not tried
+% (dot's review of d58dd4d). So K and L are at most 8 too.
+window_max_start(8).
+
+% The body is exactly `let t: i64 = wi op wj; w1 = w2; ...; wK = t;`, t an
+% immutable let. The step is op(Op, A, B) with A and B the operands' lags, 1
+% for wK and K for w1.
+window_step([let(T, imm, op(Op, var(WA), var(WB)))|Shifts], Ws, K, op(Op, A, B)) :-
+    memberchk(Op, [add, sub, mul]),
+    window_shifts(Ws, T, Want), Shifts == Want,
+    once(( nth1(IA, Ws, WA0), WA0 == WA )), once(( nth1(IB, Ws, WB0), WB0 == WB )),
+    A is K + 1 - IA, B is K + 1 - IB.
+
+window_shifts([W], T, [assign(W, set, var(T))]) :- !.
+window_shifts([W, V|Ws], T, [assign(W, set, var(V))|As]) :- window_shifts([V|Ws], T, As).
+
+% `if n == L { B0 } else if n == L + 1 { B1 } ... else { wK }`, a branch for
+% each start value but the last.
+window_tail(var(W), _, _, [_], WK) :- !, W == WK.
+window_tail(if(eq(var(N1), int(I)), int(B1), Else), N, I0, [B|Bs], WK) :-
+    N1 == N, I == I0, B1 == B, I1 is I0 + 1,
+    window_tail(Else, N, I1, Bs, WK).
+
+%  The requires is exactly `pos L ≤ℤ n × n ≤ℤ pos H` with H at least L, or
+%  `pos L ≤ℤ n`, n the loop's parameter and L the loop's start less K.
+%  values_fit holds when the loop's operations give an i64 for every n the
+%  requires allows (window_walk/3); past the walk's cap nothing is said of
+%  it, and walk_within_cap is false.
+window_cap(1000).
+
+window_bound_facts(Req, N, L, Seq, Walk, Facts) :-
+    (   Req \== none, ( N == none ; L == none )
+    ->  Walk = none, Facts = []              % nothing to compare the requires with
+    ;   Req \== none,
+        antt_term(Req, ReqT),
+        (   ReqT = bin(both, Low, bin(le, n(N2), app(n(pos), num(H)))), N2 == N, integer(H), H >= L
+        ->  true
+        ;   ReqT = Low, H = none
+        ),
+        Low = bin(le, app(n(pos), num(L1)), n(N1)), N1 == N, L1 == L
+    ->  (   Seq == none
+        ->  Walk = none, Facts = [requires_bounds(window)]      % no sequence to walk
+        ;   window_walk(Seq, H, Walk0),
+            (   Walk0 == past_cap
+            ->  Walk = none, Facts = [requires_bounds(window), known_false(walk_within_cap(window))]
+            ;   Walk0 = overflow(_)
+            ->  Walk = none, Facts = [requires_bounds(window), walk_within_cap(window),
+                                      known_false(values_fit(window))]
+            ;   Walk = Walk0,
+                Facts = [requires_bounds(window), walk_within_cap(window), values_fit(window)]
+            )
+        )
+    ;   Walk = none, Facts = [known_false(requires_bounds(window))]
+    ).
+
+%% window_walk(+Seq, +H, -Walk)
+%  Follows the sequence from its start values: overflow(M), s M is the first
+%  value outside i64 and the requires allows n = M; to(H), every value up to
+%  the bound H fits; repeats(Q), the window s (Q - K + 1), ..., s Q is one
+%  already met, all values so far fit, and later ones only repeat them; or
+%  past_cap, none of these within 1000 steps. H is none when n has no bound.
+%  Repeats are looked for only when the walk can't reach a bound.
+window_walk(seq(L, Bs, Step), H, Walk) :-
+    length(Bs, K),
+    M is L + K,
+    window_cap(Cap),
+    (   integer(H), H - L =< Cap -> Seen = none ; list_to_assoc([Bs-true], Seen) ),
+    window_walk(Cap, M, Bs, Step, H, Seen, Walk).
+
+window_walk(Fuel, M, Win, Step, H, Seen, Walk) :-
+    (   integer(H), M > H -> Walk = to(H)
+    ;   Fuel =< 0 -> Walk = past_cap
+    ;   window_next(Step, Win, V, Win1),
+        (   \+ i64_literal(V) -> Walk = overflow(M)
+        ;   Seen \== none, get_assoc(Win1, Seen, _) -> Walk = repeats(M)
+        ;   ( Seen == none -> Seen1 = none ; put_assoc(Win1, Seen, true, Seen1) ),
+            Fuel1 is Fuel - 1, M1 is M + 1,
+            window_walk(Fuel1, M1, Win1, Step, H, Seen1, Walk)
+        )
+    ).
+
+%% window_next(+Step, +Win, -V, -Win1): the next value and the window after it.
+window_next(op(Op, A, B), Win, V, Win1) :-
+    length(Win, K),
+    IA is K + 1 - A, IB is K + 1 - B,
+    nth1(IA, Win, X), nth1(IB, Win, Y),
+    arith(Op, X, Y, V),
+    Win = [_|Rest], append(Rest, [V], Win1).
+
+%% window_values(+Seq, +N, -Vs): s L, ..., s N, for N at least L.
+window_values(seq(L, Bs, Step), N, Vs) :-
+    Count is N - L + 1,
+    length(Bs, K),
+    (   Count =< K
+    ->  length(Vs, Count), append(Vs, _, Bs)
+    ;   More is Count - K,
+        window_more(More, Bs, Step, Vs1),
+        append(Bs, Vs1, Vs)
+    ).
+
+window_more(0, _, _, []) :- !.
+window_more(C, Win, Step, [V|Vs]) :-
+    window_next(Step, Win, V, Win1),
+    C1 is C - 1,
+    window_more(C1, Win1, Step, Vs).
+
+%  T7's specs side: the ensures is `result ≡ specs.P n`; P splits n by sign
+%  into PN and pos 0; PN is the window recurrence; and its names resolve to
+%  the generated imports.
+window_compare_facts(Params, N, L, K, Ens, SpecsText, Specs, SpecSeq, Facts) :-
+    (   Ens \== none, antt_term(Ens, EnsT), EnsT = bin(equiv, n(result), Rhs)
+    ->  F1 = ensures_is_result_equation,
+        (   N \== none, Rhs = app(spec(P0), n(N1)), N1 == N, memberchk(P0-_, Specs)
+        ->  P = P0, F2 = ensures_spec_of_param
+        ;   P = none, F2 = known_false(ensures_spec_of_param)
+        )
+    ;   F1 = known_false(ensures_is_result_equation), P = none,
+        F2 = known_false(ensures_spec_of_param)
+    ),
+    (   P == none
+    ->  F3 = [], F4 = [], Defs = [], SpecSeq = none
+    ;   memberchk(P-PEqs, Specs),
+        (   sign_split(P, PEqs, PN, app(n(pos), num(0)), [pos])
+        ->  F3 = [sign_split_def],
+            (   L == none                       % no first index to read it from
+            ->  F4 = [], Defs = [P-z-'ℤ'], SpecSeq = none
+            ;   memberchk(PN-PNEqs, Specs), window_recurrence(PN, PNEqs, L, K, SpecSeq0)
+            ->  F4 = [window_recurrence_def], Defs = [P-z-'ℤ', PN-n-'ℤ'], SpecSeq = SpecSeq0
+            ;   F4 = [known_false(window_recurrence_def)], Defs = [P-z-'ℤ'], SpecSeq = none
+            )
+        ;   F3 = [known_false(sign_split_def)], F4 = [], Defs = [P-z-'ℤ'], SpecSeq = none
+        )
+    ),
+    specs_imports(SpecsText, Imports),
+    window_imports_facts(Imports, Specs, SpecSeq, F5),
+    def_signature_facts(SpecsText, Defs, F6),
+    findall(Q, member(param(Q, _), Params), PNames),
+    fact_if(\+ ( member(Q, PNames), memberchk(Q, [result, pos]) ), prelude_names_unshadowed, F7),
+    append([[F1, F2], F3, F4, F5, F6, [F7]], Facts).
+
+%  L + K literal equations and the step, in any order (they don't overlap).
+%  The binder k may not hide PN, pos or suc.
+window_recurrence(PN, Eqs, L, K, seq(L, Bs, op(Op, A, B))) :-
+    M is L + K,
+    Len is M + 1, length(Eqs, Len),
+    M1 is M - 1,
+    findall(V, ( between(0, M1, I), suc_pattern(I, zero, Pat),
+                 once(( member(eq([Pat], Lit), Eqs), literal_z(Lit, V) )) ), Vs),
+    length(Vs, M),
+    length(Fill, L), append(Fill, Bs, Vs),
+    member(eq([StepPat], bin(ZOp, CA, CB)), Eqs),
+    suc_pattern(M, var(X), StepPat),
+    atom(X), X \== '_',
+    \+ memberchk(X, [PN, pos, suc]),
+    zop(Op, ZOp),
+    rec_call_lag(CA, PN, X, M, A), rec_call_lag(CB, PN, X, M, B),
+    A >= 1, A =< K, B >= 1, B =< K, !.
+
+%  suc^I zero, or suc^I X with I at least 1, as the reader gives patterns.
+suc_pattern(0, zero, ctor(zero, [])) :- !.
+suc_pattern(1, var(X), ctor(suc, [X])) :- !.
+suc_pattern(I, Base, ctor(suc, [P])) :- I > 0, I1 is I - 1, suc_pattern(I1, Base, P).
+
+literal_z(app(n(pos), num(V)), V) :- !.
+literal_z(bin(minus, app(n(pos), num(0)), app(n(pos), num(V0))), V) :- V0 > 0, V is -V0.
+
+%  PN (suc^J X), read as the lag M - J.
+rec_call_lag(app(Head, Arg), PN, X, M, Lag) :-
+    def_head(Head, PN),
+    suc_term(Arg, X, J),
+    Lag is M - J.
+
+suc_term(n(Y), X, 0) :- !, Y == X.
+suc_term(app(n(suc), T), X, J) :- suc_term(T, X, J0), J is J0 + 1.
+
+%  The operation's own name is one of those that must resolve, and -ℤ's when
+%  a literal is negative (a start value or an equation below L, which is why
+%  any -ℤ in the file asks for it).
+window_imports_facts(Imports, Specs, SpecSeq, Facts) :-
+    findall(V, ( ( two_value_import(M, N), N \== '◌+ℤ◌'
+                 ; SpecSeq = seq(_, _, op(Op, _, _)), zop_import(Op, N), M = 'RattleIntegers.Integer'
+                 ; uses_minus(Specs), N = '◌-ℤ◌', M = 'RattleIntegers.Integer'
+                 ),
+                 import_value(Imports, Specs, M, N, V) ), Vs),
+    (   memberchk(false, Vs) -> Facts = [known_false(int_names_resolved)]
+    ;   memberchk(missing, Vs) -> Facts = []
+    ;   Facts = [int_names_resolved]
+    ).
+
+uses_minus(Specs) :- member(_-Eqs, Specs), member(eq(_, Body), Eqs), has_minus(Body), !.
+has_minus(bin(minus, _, _)) :- !.
+has_minus(T) :- compound(T), arg(_, T, A), has_minus(A), !.
+
+%% run_window_theorems(+Facts, +Parts, -Report)
+run_window_theorems(Facts, window(w(N, Seq, Walk, SpecSeq)), Report) :-
+    conditions(t7, Facts, R7),
+    (   R7 \== ok
+    ->  Report = rewrite(not_shown(R7), [])
+    ;   ( N == none ; Seq == none ; Walk == none )
+    ->  Report = checker_error(facts_without_shape(t7))
+    ;   window_term(N, Seq, T7),
+        conditions(t7_specs, Facts, RS),
+        (   RS \== ok
+        ->  Report = rewrite(not_shown(RS), [t7(T7)])
+        ;   SpecSeq == none
+        ->  Report = checker_error(facts_without_shape(t7_specs))
+        ;   window_term(N, SpecSeq, TS),
+            Steps = [t7(T7), t7_specs(TS)],
+            (   alpha_equal(T7, TS)
+            ->  Report = rewrite(matched, Steps)
+            ;   Report = rewrite(not_shown(no_match(T7, TS)), Steps)
+            )
+        )
+    ).
+
+%  For n = pos k (the requires keeps n at L or more, and L is 0 or more), s k:
+%  from_nat n (λ k. winrec op a b L [B0, ...] k).
+window_term(N, seq(L, Bs, op(Op, A, B)),
+            from_nat(n(N), lam(k, app(winrec(Op, num(A), num(B), num(L), Bs), n(k))))).
+
+%% window_samples(+Fn, +Specs, +Facts, +Parts, +Options, -Report)
+%  With a bound H, every n from L to H; without one, every n from L to the
+%  end of the first repeat, and at least 20 of them; and the edge values
+%  around it. Where the requires holds, the code must return T7's value (kind
+%  t7), and the ensures must hold of the specs' sequence value (kind
+%  t7_specs). A bound past the walk's cap (the window repeated before it) is
+%  sampled as if there were none. Mutants: t7_off_by_one (s (k + 1)),
+%  t7_swapped (the operands' lags exchanged) and t7_specs_other_base (the
+%  specs' last start value plus 1).
+%  Report = samples(stats(Checked, RequiresHeld), Mismatches, Range), Range =
+%  checked(every(L, H), edges(Es)) or sampled(range(L, Q), edges(Es)).
+window_samples(Fn, Specs, Facts, window(w(N, Seq, Walk, SpecSeq)), Options, Report) :-
+    conditions(t7, Facts, R7), conditions(t7_specs, Facts, RS),
+    (   R7 == ok, RS == ok, N \== none, Seq \== none, Walk \== none, SpecSeq \== none
+    ->  option(mutate(Mutate), Options, none),
+        Seq = seq(L, _, _),
+        (   Walk = to(Hi)
+        ->  Range = checked(every(L, Hi), edges(Edge))
+        ;   Walk = repeats(Q), Hi is max(Q, L + 19),
+            Range = sampled(range(L, Hi), edges(Edge))
+        ),
+        L1 is L - 1, H1 is Hi + 1,
+        findall(V, ( member(V, [-9223372036854775808, -1, L1, H1, 9223372036854775807]),
+                     (   Walk = to(_) -> true ; V < L ) ), Edge0),
+        sort(Edge0, Edge),
+        numlist(L, Hi, Ns0), append(Edge, Ns0, Ns),
+        window_mutant(Mutate, Seq, Seq1), window_values(Seq1, H1, Vs0),
+        (   Mutate == t7_off_by_one -> Vs0 = [_|Vs] ; Vs = Vs0 ),
+        window_mutant(Mutate, specs(SpecSeq), SpecSeq1), window_values(SpecSeq1, Hi, SVs),
+        foldl(window_sample_one(Specs, Fn, L, Hi, Vs, SVs), Ns, s(0, 0, [], false), s(Count, H, Found0, OutOfFuel)),
+        reverse(Found0, Found),
+        first_mismatch_per_kind(Found, Firsts),
+        (   Firsts == [], OutOfFuel == true
+        ->  Report = not_in_fragment(loop_out_of_fuel)
+        ;   Report = samples(stats(Count, H), Firsts, Range)
+        )
+    ;   R7 \== ok -> Report = rewrite(not_shown(R7), [])
+    ;   RS \== ok -> Report = rewrite(not_shown(RS), [])
+    ;   Report = checker_error(facts_without_shape(t7))
+    ).
+
+window_mutant(t7_swapped, seq(L, Bs, op(Op, A, B)), seq(L, Bs, op(Op, B, A))) :- !.
+window_mutant(t7_specs_other_base, specs(seq(L, Bs0, Step)), seq(L, Bs, Step)) :- !,
+    append(Init, [B0], Bs0), B is B0 + 1, append(Init, [B], Bs).
+window_mutant(_, specs(Seq), Seq) :- !.
+window_mutant(_, Seq, Seq).
+
+window_sample_one(Specs, Fn, L, Hi, Vs, SVs, N, s(K0, H0, F0, O0), S) :-
+    once(eval_contract(Specs, Fn, [N], requires, Req)),
+    (   Req == true, N >= L, N =< Hi
+    ->  once(run_function(Fn, [N], [], Code)),
+        (   Code = no_result(_)
+        ->  S = s(K0, H0, F0, true)
+        ;   K is K0 + 1, H is H0 + 1, I is N - L,
+            nth0(I, Vs, V7), nth0(I, SVs, VS), !,
+            (   Code == returned(V7) -> F1 = F0 ; F1 = [mismatch(t7, [N], code(Code, seq(V7)))|F0] ),
+            once(eval_contract(Specs, Fn, [N], ensures(VS), Holds)),
+            (   Holds == true -> F = F1 ; F = [mismatch(t7_specs, [N], specs_differ(seq(VS)))|F1] ),
+            S = s(K, H, F, O0)
+        )
+    ;   Req == true                             % an n outside L..Hi the requires should refuse
+    ->  K is K0 + 1, S = s(K, H0, [mismatch(t7, [N], requires_holds_outside(L, Hi))|F0], O0)
+    ;   K is K0 + 1, S = s(K, H0, F0, O0)
+    ).
+
+%% ============================================================
 %% Rewrites
 %% ============================================================
 
@@ -1118,7 +1520,8 @@ debruijn(T0, S, T) :- T0 =.. [F|As0], maplist({S}/[A0,A]>>debruijn(A0, S, A), As
 %  take function(Name).
 %  For the two-value loop (R3): every n the requires allows is checked, as
 %  two_value_samples/6 says; the report is samples(Stats, Mismatches,
-%  checked(every(0, H), edges(Es))).
+%  checked(every(0, H), edges(Es))). For the window loop (R6), as
+%  window_samples/6 says.
 theorem_samples(RtText, SpecsText, Options, Report) :-
     catch(theorem_samples_(RtText, SpecsText, Options, Report0),
           Error, error_report(Error, Report0)),
@@ -1132,6 +1535,8 @@ theorem_samples_(RtText, SpecsText, Options, Report) :-
     ->  flip_samples(Fn, Specs, Facts, Parts, Options, Report)
     ;   Parts = two_value(_)
     ->  two_value_samples(Fn, Specs, Facts, Parts, Options, Report)
+    ;   Parts = window(_)
+    ->  window_samples(Fn, Specs, Facts, Parts, Options, Report)
     ;   fold_samples(Fn, Specs, Facts, Parts, Options, Report)
     ).
 

@@ -89,8 +89,9 @@ the same with `set_prolog_flag(table_space, Bytes)`.
 the folds that UnifyWeaver's Rattle target generates (left or right, with any
 step of `+`, `-` and `*` over the accumulator, the item and literals), the
 loop that flips a bool `n` times for a pair of mutually recursive
-predicates such as `is_even/1` and `is_odd/1`, and the loop over two running
-values for Fibonacci (`test_fib/2`).
+predicates such as `is_even/1` and `is_odd/1`, the loop over two running
+values for Fibonacci (`test_fib/2`), and the loop over the last few values for
+other recursions with two calls combined by `+`, `-` or `*`.
 
 ```sh
 swipl scripts/rewrite_check.pl path/to/file.rt path/to/specs/Lib.antt
@@ -106,7 +107,9 @@ case split on the sign of `n` and the specs' mutual pair becomes
 the same case split. For the two-value loop, the loop becomes the value
 of a two-term recurrence, under a requires that bounds `n` so that the loop
 never computes a value outside i64, and the specs' recurrence becomes the
-same value. It prints one line (one per function, each starting
+same value. The loop over the last few values works the same way, from the
+clauses' own base values; its requires may leave `n` unbounded when the
+values repeat before any leaves i64. It prints one line (one per function, each starting
 with the function's name, for a file with several):
 
 - `matched: rewrite matched under checker rules; not Rattle-proved`
@@ -125,7 +128,9 @@ fuel is 1000) and the line says so, with the edge values it sampled; an `n`
 past the fuel is inconclusive (exit 2), never a mismatch. For the two-value
 loop, every `n` the requires allows (0 to 92 for Fibonacci) is checked, and
 the line says so; the requires' bound may be at most 1000, the loop fuel, and
-a larger one is not shown.
+a larger one is not shown. For the loop over the last few values it is the
+same, except that a requires with no bound is sampled up to the first repeat,
+which must come within 1000 steps.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in

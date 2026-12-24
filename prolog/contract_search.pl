@@ -35,11 +35,17 @@
 %     expression; E is a name (not `_`), an integer, a negative literal
 %     (`-2`, `-` and digits together), `true`, `false`,
 %     `E + E`, `E - E`, `E * E`, `(E)`, and for bool values `!E`,
-%     `E <= E` (two i64 values, not chained) and `E && E` (short-circuit),
-%     with Rust's precedence (`!` binds tightest, then `*`, then `+` and
-%     `-`, then `<=`, then `&&`). A bool is never an operand of arithmetic,
-%     nor an i64 of `!` or `&&`; a tail of the wrong type for the return
-%     type is refused. i64 arithmetic that overflows
+%     `E <= E` and `E == E` (two i64 values, not chained) and `E && E`
+%     (short-circuit), with Rust's precedence (`!` binds tightest, then `*`,
+%     then `+` and `-`, then `<=` and `==`, then `&&`). The tail expression
+%     may also be `if E { E } else { E }`, or a chain of them with
+%     `else if` (its last `else` is required, and only the branch taken is
+%     evaluated); an `if` anywhere else is refused. A bool is never an
+%     operand of arithmetic, nor an i64 of `!`, `&&` or an `if`'s condition;
+%     a tail of the wrong type for the return type is refused, and so is an
+%     `if` whose branches have different types, or with an operand of the
+%     wrong type, an unbound name or a literal outside i64 in either branch,
+%     taken or not. i64 arithmetic that overflows
 %     panics, as Rattle's `+` on i64 does (panics_only_if not Fits 64).
 %     A run that takes more than 1000 loop iterations is inconclusive, not
 %     a counter-example: under the requires it stops the search with
@@ -475,6 +481,40 @@ expr_type(op(_, _, _), _, i64).
 expr_type(not(_), _, bool).
 expr_type(le(_, _), _, bool).
 expr_type(and(_, _), _, bool).
+expr_type(eq(_, _), _, bool).
+expr_type(if(C, A, B), Env, T) :-
+    % Only one branch runs, so what running it would refuse is refused here in
+    % both: an operand of the wrong type, a name that isn't bound, and a
+    % literal outside i64 (dot's review of d58dd4d).
+    forall(sub_expr(if(C, A, B), E), check_static(E, Env)),
+    expr_type(C, Env, TC),
+    ( TC == bool -> true ; fragment_error(if_condition_type(TC)) ),
+    expr_type(A, Env, TA), expr_type(B, Env, TB),
+    (   TA == TB -> T = TA ; fragment_error(if_branch_types(TA, TB)) ).
+
+sub_expr(E, E).
+sub_expr(T, E) :-
+    compound(T), T \= var(_), T \= int(_), T \= bool(_),
+    T =.. [_|As], member(A, As), compound(A), sub_expr(A, E).
+
+check_static(var(N), Env) :- !, ( memberchk(N-_, Env) -> true ; fragment_error(unbound(N)) ).
+check_static(int(I), _) :- !,
+    i64_min(Min), i64_max(Max),
+    ( I >= Min, I =< Max -> true ; fragment_error(literal_outside_i64(I)) ).
+check_static(op(Op, L, R), Env) :- !, operand_types([L, R], i64, Env, non_integer_operands(Op)).
+check_static(le(L, R), Env) :- !, operand_types([L, R], i64, Env, non_integer_operands(le)).
+check_static(eq(L, R), Env) :- !, operand_types([L, R], i64, Env, non_integer_operands(eq)).
+check_static(and(L, R), Env) :- !, operand_types([L, R], bool, Env, non_bool_operand(and)).
+check_static(not(E), Env) :- !, operand_types([E], bool, Env, non_bool_operand(not)).
+check_static(_, _).
+
+%% operand_types(+Es, +T, +Env, +Why): every operand has type T, else Why. An
+%  unbound name's type is unknown; it has its own refusal above.
+operand_types(Es, T, Env, Why) :-
+    (   member(E, Es), expr_type(E, Env, TE), TE \== unknown, TE \== T
+    ->  fragment_error(Why)
+    ;   true
+    ).
 
 contract(Word, Text) -->
     { atom_codes(Word, Ws) }, Ws, ws, "{", !, balanced(Cs), "}", ws,
@@ -503,7 +543,16 @@ stmt(L) --> "let", ws1, ( "mut", ws1 -> { M = mut } ; { M = imm } ), ident(N),
     { T == i64 -> L = let(N, M, E) ; L = let(N, M, T, E) }.
 stmt(S) --> "for", ws1, for_pat(P), ws1, "in", ws1, for_rest(P, S).
 stmt(assign(N, Op, E)) --> ident(N), { \+ keyword(N) }, ws, assign_op(Op), ws, bexpr(E), ws, ";".
+stmt(tail(E)) --> if_expr(E), !, ws, peek_close.
 stmt(tail(E)) --> bexpr(E), ws, peek_close.
+
+% `if C { A } else { B }` or `if C { A } else if ...`, as the tail only:
+% if(C, A, B). Each block is one expression.
+if_expr(if(C, A, B)) -->
+    "if", ws1, bexpr(C), ws, if_block(A), ws, "else", \+ id_char, ws,
+    ( if_expr(B) -> [] ; if_block(B) ).
+
+if_block(E) --> "{", ws, bexpr(E), ws, "}".
 
 % An i64 let is let(N, M, E), as before bool values were read; a bool let is
 % let(N, M, bool, E).
@@ -555,11 +604,13 @@ bexpr(E) --> cmp_expr(C), bexpr_rest(C, E).
 bexpr_rest(L, E) --> ws, "&&", !, ws, cmp_expr(R), bexpr_rest(and(L, R), E).
 bexpr_rest(E, E) --> [].
 cmp_expr(E) --> expr(L),
-    (   ws, "<=", \+ "="
-    ->  ws, expr(R), { E = le(L, R) },
-        ( ws, "<=" -> { fragment_error(chained_comparison) } ; [] )
+    (   ws, cmp_op(Op)
+    ->  ws, expr(R), { E =.. [Op, L, R] },
+        ( ws, cmp_op(_) -> { fragment_error(chained_comparison) } ; [] )
     ;   { E = L }
     ).
+cmp_op(le) --> "<=", \+ "=".
+cmp_op(eq) --> "==", \+ "=".
 
 expr(E) --> term(T), expr_rest(T, E).
 expr_rest(L, E) --> ws, "+", \+ "=", !, ws, term(R), expr_rest(op(add, L, R), E).
@@ -689,6 +740,18 @@ eval_expr(le(L, R), Env, V) :-
     eval_expr(L, Env, A), eval_expr(R, Env, B),
     (   integer(A), integer(B) -> ( A =< B -> V = true ; V = false )
     ;   fragment_error(non_integer_operands(le))
+    ).
+eval_expr(eq(L, R), Env, V) :-
+    eval_expr(L, Env, A), eval_expr(R, Env, B),
+    (   integer(A), integer(B) -> ( A =:= B -> V = true ; V = false )
+    ;   fragment_error(non_integer_operands(eq))
+    ).
+% Only the branch taken is evaluated, as in Rust.
+eval_expr(if(C, A, B), Env, V) :-
+    eval_expr(C, Env, CV),
+    (   CV == true -> eval_expr(A, Env, V)
+    ;   CV == false -> eval_expr(B, Env, V)
+    ;   fragment_error(non_bool_condition)
     ).
 % && evaluates its right side only when its left is true, as Rust's does.
 eval_expr(and(L, R), Env, V) :-
