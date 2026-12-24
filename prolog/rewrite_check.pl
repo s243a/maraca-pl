@@ -12,35 +12,36 @@
 % It trusts the theorems: until each is mirrored by an AnTT lemma that a
 % Rattle build checks, a match is not a proof.
 %
-% R1 covers one shape, the generated accumulator fold, for test_sum and
-% S2.1's steps:
-%     let mut a: i64 = Init; for &x in xs { a <op>= x; } a
-%     let mut a: i64 = Init; for _ in xs { a += 1; } a
-% with op one of +, - and *, and two theorems, applied in order:
-%   T1 loop to left fold. The loop becomes `foldl (λ a x. a op? x) Init xs`
+% R1 covers one shape, the generated accumulator fold (test_sum, S2.1's steps
+% and G1's step expressions):
+%     let mut a: i64 = Init; for &x in xs { a = E; } a
+%     let mut a: i64 = Init; for _ in xs { a = E; } a
+% (or `a op= E'`, which is a = a op (E')), with E an expression of one or more
+% +, - and * over a, x and i64 literals, and two theorems, applied in order:
+%   T1 loop to left fold. The loop becomes `foldl (λ a x. E?) Init xs`
 %      in Either Panic: every i64 operation stays checked, so the panic path
 %      and the order of iteration are kept (the binder for `_` is `_`). T1
 %      says nothing about overflow.
 %   T3 i64 to ℤ. Under a requires that is the resolved prefix-fits
-%      definition for this fold (every running value, the seed included,
-%      fits in i64), no checked step panics, and `op?` becomes `opℤ`
-%      (+ℤ, -ℤ or *ℤ); an integer literal n becomes the ℤ literal `pos n`.
-%      R1's step is one checked operation, so "every value the fold
-%      evaluates" is the running value after each step. For *, that is
-%      every running product (Rattle's i64 `*` panics only if the ℤ product
+%      definition for this fold, no checked step panics, and each `op?`
+%      becomes `opℤ` (+ℤ, -ℤ or *ℤ); an integer literal n becomes the ℤ
+%      literal `pos n`, and -n becomes `pos 0 -ℤ pos n`. The definition
+%      bounds every value the fold evaluates: each running value, the seed
+%      included, and each intermediate value of a step with more than one
+%      operation, since `(a + x) - x` can panic though its value is a. For *,
+%      that is every product (Rattle's i64 `*` panics only if the ℤ product
 %      doesn't fit: core/src/ops/mul.rt, line 163, at the pinned commit).
 % R2 (S2.3's right folds) covers the reversed loop:
-%     let mut a: i64 = B; for &x in xs.iter().rev() { a = x op a; } a
-%     let mut a: i64 = B; for _ in xs.iter().rev() { a += 1; } a
-% with op one of +, - and *, the item on the left, and B an integer literal
-% of 0 or more:
+%     let mut a: i64 = B; for &x in xs.iter().rev() { a = E; } a
+%     let mut a: i64 = B; for _ in xs.iter().rev() { a = E; } a
+% with E as in R1 and B an integer literal of 0 or more:
 %   T2 reversed loop to right fold. The loop becomes
-%      `foldr (λ x a. x op? a) B xs` (`foldr (λ _ a. a +? 1) B xs`) in
-%      Either Panic, with the same side conditions as T1.
+%      `foldr (λ x a. E?) B xs` in Either Panic, with the same side
+%      conditions as T1.
 %   T3 as above, with the right prefix-fits definition: under a requires that
-%      is that definition (every running value of the right fold, the base
-%      included, fits in i64), `op?` becomes `opℤ` and the base B becomes
-%      `pos B`.
+%      is that definition (every value the right fold evaluates, the base
+%      included, fits in i64), each `op?` becomes `opℤ` and the base B
+%      becomes `pos B`.
 % R5 (S2.5's mutual pair, is_even/1 and is_odd/1) covers the flip loop:
 %     let mut s: bool = B; for _ in 1..=n { s = !s; } 0 <= n && s
 % with B `true` or `false` and n an i64 parameter, and two theorems:
@@ -244,7 +245,7 @@ side_conditions(t1, [loop_shape(left_fold)|Cs]) :- loop_conditions(Cs).
 side_conditions(t2, [loop_shape(right_fold)|Cs]) :- loop_conditions(Cs).
 side_conditions(t3, [requires_is_fits_fold, fits_resolved, operators_resolved,
                      def_signature_matches, fits_def_matches_step,
-                     step_is_one_checked_op]).
+                     step_reads_acc_and_item]).
 side_conditions(compare(left), [ensures_is_result_equation, foldl_resolved, prelude_names_unshadowed]).
 side_conditions(compare(right), [ensures_is_result_equation, foldr_resolved, prelude_names_unshadowed]).
 side_conditions(t5, [loop_shape(flip_loop), flip_signature(fn), names_distinct(flip), init_bool_literal(state),
@@ -303,7 +304,8 @@ conditions(Key, Facts, Result) :-
 % `return`, `break`, `continue`, call or `while`, and refuses the whole
 % function otherwise, so a complete parse is positive evidence of their
 % absence; that is the only reason no_exit(loop) and step_arith_only(loop)
-% are stated.
+% are stated. (step_arith_only(loop) also needs every literal, and every part
+% made of literals only, to be an i64.)
 
 %% extract(+Fn, +RtText, +SpecsText, +Specs, -Facts, -Parts)
 %  Parts = parts(Dir, Acc, InitTerm, X, Xs, Step, EnsuresTerm), Dir left or
@@ -393,21 +395,36 @@ expr_vars(op(_, L, R), Vs) :- expr_vars(L, A), expr_vars(R, B), append(A, B, Vs)
 
 arith_expr(var(_)).
 arith_expr(int(I)) :- i64_literal(I).
-arith_expr(op(Op, L, R)) :- memberchk(Op, [add, sub, mul]), arith_expr(L), arith_expr(R).
+arith_expr(op(Op, L, R)) :-
+    memberchk(Op, [add, sub, mul]), arith_expr(L), arith_expr(R),
+    ( constant_value(op(Op, L, R), V) -> i64_literal(V) ; true ).
+
+% The value of an expression made of literals only; fails for any other. rustc
+% refuses code with such a part outside i64 (its arithmetic_overflow lint), so
+% the rewrite claims nothing for it, even under a requires that admits only
+% inputs on which it never runs (dot's review of 89e1a29).
+constant_value(int(I), I).
+constant_value(op(Op, L, R), V) :-
+    constant_value(L, A), constant_value(R, B), arith(Op, A, B, V).
 
 %% T3's facts. The requires must be `specs.N Seed xs.now`, with Seed the
 %  loop's seed and xs its list, and N's resolved definition the prefix-fits
 %  definition for this fold:
 %      N t [] = Fits 64 t
-%      N t (x ∷ r) = Fits 64 t × N (t opℤ x) r
-%  with opℤ the step's operation, the accumulator on the left. Fits must be
-%  the one imported from Rattle.core.specs.Numbers.Int (signed range), not
-%  a local definition. The definition is matched, not its name.
+%      N t (x ∷ r) = Fits 64 t × Fits 64 I1 × ... × Fits 64 Ik × N E r
+%  with E the step over ℤ (t the accumulator, x the item, `_` when the step
+%  doesn't read it) and I1, ..., Ik its intermediate values: every operation
+%  in E but the outermost, in the order the code evaluates them (left operand,
+%  right operand, then the operation; one that occurs twice is listed twice).
+%  E's own value is the next running value, which N E r bounds. For a step of
+%  one operation there is no Ii. Fits must be the one imported from
+%  Rattle.core.specs.Numbers.Int (signed range), not a local definition. The
+%  definition is matched, not its name.
 %  For a right fold (R2), the right prefix-fits definition:
 %      N b [] = Fits 64 b
-%      N b (x ∷ r) = N b r × Fits 64 (x opℤ foldr (λ y t. y opℤ t) b r)
-%  (for the Acc + 1 step, (_ ∷ r) and foldr (λ _ t. t +ℤ pos 1) b r +ℤ pos 1),
-%  foldr being std.List's.
+%      N b (x ∷ r) = N b r × Fits 64 I1 × ... × Fits 64 Ik × Fits 64 E
+%  with the accumulator in I1, ..., Ik and E written foldr L b r, L being the
+%  step's ℤ lambda (λ x a. E) and foldr std.List's.
 t3_facts(Dir, Params, Specs, SpecsText, Req, Acc, Init, X, Xs, Step, Facts) :-
     i64_params(Params, Ps),
     (   Req \== none,
@@ -424,12 +441,12 @@ t3_facts(Dir, Params, Specs, SpecsText, Req, Acc, Init, X, Xs, Step, Facts) :-
     ->  ( Mod == 'Rattle.core.specs.Numbers.Int' -> F2 = [fits_resolved] ; F2 = [known_false(fits_resolved)] )
     ;   F2 = []                                  % no evidence either way
     ),
-    (   step_op(Dir, Step, Acc, X, Op, Operand) -> F4 = step_is_one_checked_op ; F4 = known_false(step_is_one_checked_op) ),
-    imports_fact(Dir, Imports, Specs, Op, Operand, F2b),
+    (   step_expr(Step, Acc, X, SE) -> F4 = step_reads_acc_and_item ; SE = none, F4 = known_false(step_reads_acc_and_item) ),
+    imports_fact(Dir, Imports, Specs, SE, F2b),
     signature_fact(SpecsText, Def, F2c),
     (   Def == none -> F3 = []                   % nothing to match against
-    ;   nonvar(Op), zop(Op, ZOp),
-        memberchk(Def-Eqs, Specs), fits_def(Dir, Def, Eqs, ZOp, Operand)
+    ;   SE \== none,
+        memberchk(Def-Eqs, Specs), fits_def(Dir, Def, Eqs, SE)
     ->  F3 = [fits_def_matches_step]
     ;   F3 = [known_false(fits_def_matches_step)]
     ),
@@ -439,23 +456,25 @@ t3_facts(Dir, Params, Specs, SpecsText, Req, Acc, Init, X, Xs, Step, Facts) :-
 % generated specs import it from (dot's review of f7d80bc). R1 checks this
 % import set; it is not a general name resolver. A name imported from another
 % module, or defined locally, doesn't apply; a missing import is unknown. The
-% step's operator is required (◌+ℤ◌, ◌-ℤ◌ or ◌*ℤ◌), and pos when the step
-% adds a literal; with no step shape, only the common names.
+% step's operators are required (◌+ℤ◌, ◌-ℤ◌ and ◌*ℤ◌, those it uses), pos
+% when the step has a literal, and ◌-ℤ◌ when it has a negative one, which is
+% written pos 0 -ℤ pos n; with no step shape, only the common names.
 %  A right fold's definition also names foldr, from std.List.
-required_import(_, _, _, 'RattleIntegers.Integer', 'ℤ').
-required_import(_, Op, _, 'RattleIntegers.Integer', Name) :- nonvar(Op), zop_import(Op, Name).
-required_import(_, _, Operand, 'RattleIntegers.Integer', pos) :- nonvar(Operand), Operand = lit(_).
-required_import(_, _, _, 'std.List', 'List').
-required_import(_, _, _, 'std.List', '[]').
-required_import(_, _, _, 'std.List', '◌∷◌').
-required_import(right, _, _, 'std.List', foldr).
+required_import(_, _, 'RattleIntegers.Integer', 'ℤ').
+required_import(_, SE, 'RattleIntegers.Integer', Name) :- step_part(SE, op(Op, _, _)), zop_import(Op, Name).
+required_import(_, SE, 'RattleIntegers.Integer', pos) :- step_part(SE, int(_)).
+required_import(_, SE, 'RattleIntegers.Integer', '◌-ℤ◌') :- step_part(SE, int(I)), I < 0.
+required_import(_, _, 'std.List', 'List').
+required_import(_, _, 'std.List', '[]').
+required_import(_, _, 'std.List', '◌∷◌').
+required_import(right, _, 'std.List', foldr).
 
 zop_import(add, '◌+ℤ◌').
 zop_import(sub, '◌-ℤ◌').
 zop_import(mul, '◌*ℤ◌').
 
-imports_fact(Dir, Imports, Specs, Op, Operand, Facts) :-
-    findall(V, ( required_import(Dir, Op, Operand, M, N), import_value(Imports, Specs, M, N, V) ), Vs),
+imports_fact(Dir, Imports, Specs, SE, Facts) :-
+    findall(V, ( required_import(Dir, SE, M, N), import_value(Imports, Specs, M, N, V) ), Vs),
     (   memberchk(false, Vs) -> Facts = [known_false(operators_resolved)]
     ;   memberchk(missing, Vs) -> Facts = []
     ;   Facts = [operators_resolved]
@@ -481,70 +500,104 @@ signature_fact(SpecsText, Def, Facts) :-
 
 spec_head(spec(N), Specs, N) :- memberchk(N-_, Specs).
 
-% One checked operation, accumulator on the left, on its right the item
-% (Operand = item) or an integer literal (Operand = lit(I), the Acc + 1 step;
-% the loop variable is then `_`, so the step can't read the item).
-step_op(left, step(Op, E), _, X, Op, Operand) :- memberchk(Op, [add, sub, mul]), step_operand(E, X, Operand).
-step_op(left, step(set, op(Op, var(Acc), E)), Acc, X, Op, Operand) :- step_operand(E, X, Operand).
-% A right fold's step has the item on the left (`a = x op a`), or is
-% `a += 1` with the loop variable `_` (Operand = lit(1), the accumulator on
-% the left, as its ℤ step `t +ℤ pos 1` has it).
-step_op(right, step(set, op(Op, var(X), var(Acc))), Acc, X, Op, item_left) :-
-    X \== '_', memberchk(Op, [add, sub, mul]).
-step_op(right, step(add, int(I)), _, '_', add, lit(I)) :- i64_literal(I).
+%% step_expr(+Step, +Acc, +X, -SE)
+%  The step as an expression over its roles: acc, item, int(I) and
+%  op(Op, L, R), Op one of add, sub and mul, with the code's own tree. It has
+%  one operation or more, and reads only the accumulator, the item and i64
+%  literals: the prefix-fits definition is given nothing else, so a step that
+%  reads another parameter fails here. `a op= E` is a = a op (E).
+step_expr(step(set, E), Acc, X, SE) :- !, role_expr(E, Acc, X, SE), SE = op(_, _, _).
+step_expr(step(Op, E), Acc, X, op(Op, acc, SE)) :- memberchk(Op, [add, sub, mul]), role_expr(E, Acc, X, SE).
 
-step_operand(var(X), X, item) :- X \== '_'.
-step_operand(int(I), _, lit(I)) :- i64_literal(I).
+role_expr(var(V), Acc, X, SE) :-
+    (   V == Acc -> SE = acc
+    ;   V == X, X \== '_', SE = item
+    ).
+role_expr(int(I), _, _, int(I)) :- i64_literal(I).
+role_expr(op(Op, L, R), Acc, X, op(Op, SL, SR)) :-
+    memberchk(Op, [add, sub, mul]),
+    role_expr(L, Acc, X, SL), role_expr(R, Acc, X, SR).
+
+% Each node of a step expression (none for no step shape).
+step_part(op(Op, L, R), P) :- ( P = op(Op, L, R) ; step_part(L, P) ; step_part(R, P) ).
+step_part(acc, acc).
+step_part(item, item).
+step_part(int(I), int(I)).
+
+step_reads(SE, Role) :- once(step_part(SE, Role)).
+
+%% intermediates(+SE, -Es): the operations under SE's outermost one, in the
+%  order the code evaluates them.
+intermediates(op(_, L, R), Es) :- evaluated(L, E1), evaluated(R, E2), append(E1, E2, Es).
+
+evaluated(op(Op, L, R), Es) :- !, intermediates(op(Op, L, R), Es0), append(Es0, [op(Op, L, R)], Es).
+evaluated(_, []).
+
+%% step_z(+SE, +AccT, +ItemT, -Z): SE over ℤ, with the terms AccT and ItemT
+%  for the accumulator and the item.
+step_z(acc, A, _, A).
+step_z(item, _, Y, Y).
+step_z(int(I), _, _, Z) :- z_literal(I, Z).
+step_z(op(Op, L, R), A, Y, bin(ZOp, ZL, ZR)) :- zop(Op, ZOp), step_z(L, A, Y, ZL), step_z(R, A, Y, ZR).
+
+fits64(T, app(app(n('Fits'), num(64)), T)).
+
+% The propositions P1 × (P2 × (... × Pn)), as × associates to the right.
+both_all([P], P) :- !.
+both_all([P|Ps], bin(both, P, T)) :- both_all(Ps, T).
 
 % ℤ operations the AnTT fragment has.
 zop(add, plus).
 zop(sub, minus).
 zop(mul, times).
 
-%  N t [] = Fits 64 t;  N t (y ∷ r) = Fits 64 t × N (t opℤ y) r, with y the
-%  item; for a literal step, N t (_ ∷ r) = Fits 64 t × N (t opℤ pos n) r.
+%  The definition t3_facts describes for a left fold, with y the item.
 %  A pattern binder may not be named like a name the bodies read from outside
 %  the equation (Fits, pos, or N itself in an unqualified self-call): it would
 %  hide that name, and the bodies would only look like the rule (dot's review
-%  of f7d5e92).
-prefix_fits_def(N, [eq([var(T1), nil], B1), eq([var(T2), cons(Y, R)], B2)], ZOp, Operand) :-
+%  of f7d5e92). y is `_` exactly when the step doesn't read the item.
+prefix_fits_def(N, [eq([var(T1), nil], B1), eq([var(T2), cons(Y, R)], B2)], SE) :-
     distinct_names([T2, Y, R]),
     \+ ( member(B, [T1, T2, Y, R]), memberchk(B, ['Fits', pos, N]) ),
     \+ memberchk('_', [T1, T2, R]),
-    B1 = app(app(n('Fits'), num(64)), n(T1)),
-    B2 = bin(both, app(app(n('Fits'), num(64)), n(T2)),
-                   app(app(Self, bin(ZOp, n(T2), OpT)), n(R))),
-    (   Operand == item -> Y \== '_', OpT = n(Y)
-    ;   Operand = lit(I), Y == '_', z_literal(I, OpT)
-    ),
-    ( Self = n(N) ; Self = spec(N) ), !.
+    item_binder(SE, Y),
+    fits64(n(T1), B1),
+    ( Self = n(N) ; Self = spec(N) ),
+    findall(F, ( ( E = acc ; intermediates(SE, Es), member(E, Es) ),
+                 step_z(E, n(T2), n(Y), Z), fits64(Z, F) ), Fs),
+    step_z(SE, n(T2), n(Y), Next),
+    append(Fs, [app(app(Self, Next), n(R))], Ps),
+    both_all(Ps, Want), B2 == Want, !.
 
-fits_def(left, N, Eqs, ZOp, Operand) :- prefix_fits_def(N, Eqs, ZOp, Operand).
-fits_def(right, N, Eqs, ZOp, Operand) :- right_fits_def(N, Eqs, ZOp, Operand).
+item_binder(SE, Y) :- ( step_reads(SE, item) -> Y \== '_' ; Y == '_' ).
 
-%  N b [] = Fits 64 b;  N b (y ∷ r) = N b r × Fits 64 (y opℤ foldr L b r),
-%  L equal to λ y' t. y' opℤ t after renaming; for the literal step,
-%  N b (_ ∷ r) = N b r × Fits 64 (foldr L b r +ℤ pos n), L equal to
-%  λ _ t. t +ℤ pos n. No pattern binder may hide Fits, pos, foldr or N.
-right_fits_def(N, [eq([var(B1), nil], E1), eq([var(B2), cons(Y, R)], E2)], ZOp, Operand) :-
+fits_def(left, N, Eqs, SE) :- prefix_fits_def(N, Eqs, SE).
+fits_def(right, N, Eqs, SE) :- right_fits_def(N, Eqs, SE).
+
+%  The definition t3_facts describes for a right fold: each value is written
+%  with foldr L b r for the accumulator, every such L equal to the step's
+%  lambda λ y' t. E after renaming (alpha_equal compares the whole body, so
+%  the lambdas may name their binders as they like). No pattern binder may
+%  hide Fits, pos, foldr or N.
+right_fits_def(N, [eq([var(B1), nil], E1), eq([var(B2), cons(Y, R)], E2)], SE) :-
     distinct_names([B2, Y, R]),
     \+ ( member(B, [B1, B2, Y, R]), memberchk(B, ['Fits', pos, foldr, N]) ),
     \+ memberchk('_', [B1, B2, R]),
-    E1 = app(app(n('Fits'), num(64)), n(B1)),
-    E2 = bin(both, app(app(Self, n(B2)), n(R)), app(app(n('Fits'), num(64)), Value)),
-    Fold = app(app(app(n(foldr), Lam), n(B2)), n(R)),
-    (   Operand == item_left
-    ->  Y \== '_', Value = bin(ZOp, n(Y), Fold),
-        Want = lam(y, lam(t, bin(ZOp, n(y), n(t))))
-    ;   Operand = lit(I), Y == '_', z_literal(I, Z),
-        Value = bin(ZOp, Fold, Z),
-        Want = lam('_', lam(t, bin(ZOp, n(t), Z)))
-    ),
-    alpha_equal(Lam, Want),
-    ( Self = n(N) ; Self = spec(N) ), !.
+    item_binder(SE, Y),
+    fits64(n(B1), E1),
+    ( Self = n(N) ; Self = spec(N) ),
+    step_z(SE, n(t), n(y), LamBody),
+    Fold = app(app(app(n(foldr), lam(y, lam(t, LamBody))), n(B2)), n(R)),
+    findall(F, ( ( intermediates(SE, Es), member(E, Es) ; E = SE ),
+                 step_z(E, Fold, n(Y), Z), fits64(Z, F) ), Fs),
+    both_all([app(app(Self, n(B2)), n(R))|Fs], Want),
+    alpha_equal(E2, Want), !.
 
-% The ℤ literal for a natural number: pos n. A bare n is a natural number.
+% The ℤ literal for an integer: pos n for a natural number n (a bare n is a
+% natural number, not a ℤ), and pos 0 -ℤ pos n for -n, as the .rt prelude has
+% no literal for a negative ℤ.
 z_literal(I, app(n(pos), num(I))) :- integer(I), I >= 0.
+z_literal(I, bin(minus, app(n(pos), num(0)), app(n(pos), num(K)))) :- integer(I), I < 0, K is -I.
 
 distinct_names(Ns) :- sort(Ns, S), length(Ns, L), length(S, L).
 
@@ -1023,7 +1076,7 @@ to_z(T, T) :- atomic(T), !.
 to_z(T0, T) :- T0 =.. [F|As0], maplist(to_z, As0, As), T =.. [F|As].
 
 % An operand of a ℤ operation: a literal becomes pos n.
-to_z_operand(num(I), Z) :- !, ( z_literal(I, Z) -> true ; Z = num(I) ).
+to_z_operand(num(I), Z) :- !, z_literal(I, Z).
 to_z_operand(T, Z) :- to_z(T, Z).
 
 %% Equal after renaming bound variables (λ names become de Bruijn indices).

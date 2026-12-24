@@ -32,7 +32,8 @@
 %     first; kept apart from the slice loop, as rev_for/3),
 %     `for i in E..=E { ... }` and `for _ in E..=E { ... }` over an inclusive
 %     i64 range (empty when the start is past the end), and a tail
-%     expression; E is a name (not `_`), an integer, `true`, `false`,
+%     expression; E is a name (not `_`), an integer, a negative literal
+%     (`-2`, `-` and digits together), `true`, `false`,
 %     `E + E`, `E - E`, `E * E`, `(E)`, and for bool values `!E`,
 %     `E <= E` (two i64 values, not chained) and `E && E` (short-circuit),
 %     with Rust's precedence (`!` binds tightest, then `*`, then `+` and
@@ -568,6 +569,10 @@ term(T) --> factor(F), term_rest(F, T).
 term_rest(L, T) --> ws, "*", \+ "=", !, ws, factor(R), term_rest(op(mul, L, R), T).
 term_rest(T, T) --> [].
 factor(int(I)) --> digits(Ds), !, { number_codes(I, Ds) }.
+% A negative literal, `-` and its digits together (`acc * -2`). Rust reads it
+% as the negation of a literal, and rustc takes -9223372036854775808 too.
+% Negation of anything else is not read.
+factor(int(I)) --> "-", digits(Ds), !, { number_codes(I0, Ds), I is -I0 }.
 factor(E) --> "(", !, ws, bexpr(E), ws, ")".
 factor(not(E)) --> "!", \+ "=", !, ws, factor(E).
 factor(bool(true)) --> "true", \+ id_char, !.

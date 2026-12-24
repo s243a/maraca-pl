@@ -160,10 +160,10 @@ test_steps_rewrite_mutants :-
     step_rewrite_expect(count_items, 'T3 does not apply when the rule names the item it ignores',
         [], ["PrefixCountsFit total (_ ∷ rest)"-"PrefixCountsFit total (x ∷ rest)"], [],
         rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
-    % Swapped operands: Acc = H - Acc is not one checked step on the accumulator.
+    % Swapped operands: H - Acc is a step the checker reads, but not the rule's.
     step_rewrite_expect(sub_fold, 'T3 does not apply when the body swaps the operands',
         ["acc -= item"-"acc = item - acc"], [], [],
-        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_is_one_checked_op])), [t1(_)])),
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
     step_rewrite_expect(sub_fold, 'does not match an ensures that adds',
         ["total -ℤ x"-"total +ℤ x"], [], [],
         rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
@@ -328,12 +328,12 @@ test_list_fold_rewrite_mutants :-
     % step, the item on the left.
     list_rewrite_expect(sub_right, 'T3 does not apply when the body swaps the operands',
         ["acc = item - acc"-"acc = acc - item"], [], [],
-        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_is_one_checked_op])), [t2(_)])),
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t2(_)])),
     % Walking the list from left to right makes it T1's loop, and the right
     % prefix-fits rule is not the left one.
     list_rewrite_expect(sub_right, 'T3 does not apply when the body walks from left to right',
         ["items.iter().rev()"-"items"], [], [],
-        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_is_one_checked_op])), [t1(_)])),
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
     list_rewrite_expect(sum_right, 'T3 does not apply to the left-to-right loop of acc += item',
         ["for &item in items.iter().rev() {\n        acc = item + acc;"-"for &item in items {\n        acc += item;"], [], [],
         rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step])), [t1(_)])),
@@ -962,6 +962,182 @@ test_fib_rewrite_mutants :-
           rewrite_claim(R2, C), C \== "rewrite matched under checker rules; not Rattle-proved" )).
 
 %% ============================================================
+%% G1: a step with more than one operation
+%% ============================================================
+
+% UnifyWeaver's golden files for seven steps: Acc * 10 + H, Acc + H * H,
+% Acc * -2 - (H + 1) and Acc + H - (Acc + H) (left folds), and H + 10 * R1,
+% H - R1 * R1 and H * H (right).
+% g1_step(Name, TL, StepText): the loop theorem and the step in the code.
+g1_step(horner,           t1, "acc = acc * 10 + item;").
+g1_step(sum_squares,      t1, "acc += item * item;").
+g1_step(neg_affine,       t1, "acc = acc * -2 - (item + 1);").
+g1_step(cancel_pair,      t1, "acc = acc + item - (acc + item);").
+g1_step(poly_right,       t2, "acc = item + 10 * acc;").
+g1_step(sub_square_right, t2, "acc = item - acc * acc;").
+g1_step(head_square,      t2, "acc = item * item;").
+
+g1_expect(Name, Label, CodeEdits, SpecsEdits, Opts, Pattern) :-
+    check_fmt('G1: rewrite ~w (~w)', [Label, Name],
+        ( step_golden(Name, Code0, Specs0),
+          foldl(edit, CodeEdits, Code0, Code),
+          foldl(edit, SpecsEdits, Specs0, Specs),
+          rewrite_check(Code, Specs, Opts, R),
+          (   subsumes_term(Pattern, R) -> true
+          ;   format(user_error, '  ~w ~w: expected ~q,~n  got ~q~n', [Name, Label, Pattern, R]), fail
+          ) )).
+
+test_g1_match :-
+    forall(g1_step(Name, TL, Step),
+        check_fmt('G1: ~w matches by ~w and T3', [Name, TL],
+            ( step_golden(Name, Rt, Sp), sub_string(Rt, _, _, _, Step),
+              rewrite_check(Rt, Sp, [], rewrite(matched, [S1, t3(_)])), functor(S1, TL, 1) ))),
+    % The checked operations keep the code's tree, and -2 becomes pos 0 -ℤ pos 2.
+    check('G1: neg_affine T1 and T3 terms',
+        ( step_golden(neg_affine, Rt1, Sp1),
+          rewrite_check(Rt1, Sp1, [], rewrite(matched, [t1(T1), t3(T3)])),
+          T1 = in_either_panic(app(app(app(n(foldl), lam(acc, lam(item, C1))), n(seed)), param(items))),
+          C1 == checked(sub, checked(mul, n(acc), num(-2)), checked(add, n(item), num(1))),
+          T3 = app(app(app(n(foldl), lam(acc, lam(item, Z3))), n(seed)), param(items)),
+          Z3 == bin(minus, bin(times, n(acc), bin(minus, app(n(pos), num(0)), app(n(pos), num(2)))),
+                           bin(plus, n(item), app(n(pos), num(1)))) )).
+
+test_g1_samples :-
+    forall(g1_step(Name, TL, _),
+        (   check_fmt('G1: ~w and T3 agree with the ~w code on sampled inputs', [TL, Name],
+                ( step_golden(Name, Rt, Sp), theorem_samples(Rt, Sp, [runs(2000), seed(1)], R),
+                  R = samples(stats(_, H), []), H > 0 )),
+            check_fmt('G1: sampling catches T3 used without its requires (~w)', [Name],
+                ( step_golden(Name, Rt, Sp), theorem_samples(Rt, Sp, [mutate(t3_ignore_requires)], R2),
+                  R2 = samples(_, Ms2), memberchk(mismatch(t3, _, code(panic(_), z(_))), Ms2) )),
+            (   TL == t1 -> M = t1_right_fold ; M = t2_left_fold ),
+            check_fmt('G1: sampling catches the fold walked the other way (~w)', [Name],
+                ( step_golden(Name, Rt, Sp), theorem_samples(Rt, Sp, [mutate(M)], R3),
+                  R3 = samples(_, Ms3), memberchk(mismatch(TL, _, _), Ms3) ))
+        )).
+
+% The rule must bound every operation the step evaluates, in its order, and
+% the ensures must have the step's tree.
+test_g1_mutants :-
+    NoFit = [fits_def_matches_step],
+    forall(member(Name-TL-Line, [
+                horner-t1-"\n    × Fits 64 (total *ℤ pos 10)",
+                sum_squares-t1-"\n    × Fits 64 (x *ℤ x)",
+                neg_affine-t1-"\n    × Fits 64 (total *ℤ (pos 0 -ℤ pos 2))",
+                neg_affine-t1-"\n    × Fits 64 (x +ℤ pos 1)",
+                poly_right-t2-"\n    × Fits 64 (pos 10 *ℤ foldr (λ item total. item +ℤ pos 10 *ℤ total) base rest)"]),
+        ( T =.. [TL, _],
+          g1_expect(Name, 'T3 does not apply when an intermediate value is not bounded',
+              [], [Line-""], [], rewrite(not_shown(does_not_apply(t3, NoFit)), [T])) )),
+    g1_expect(horner, 'T3 does not apply when the running value is not bounded',
+        [], ["    Fits 64 total\n    × Fits 64 (total *ℤ pos 10)"-"    Fits 64 (total *ℤ pos 10)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    g1_expect(neg_affine, 'T3 does not apply when the intermediate values are in another order',
+        [], ["    × Fits 64 (total *ℤ (pos 0 -ℤ pos 2))\n    × Fits 64 (x +ℤ pos 1)"-
+             "    × Fits 64 (x +ℤ pos 1)\n    × Fits 64 (total *ℤ (pos 0 -ℤ pos 2))"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    g1_expect(neg_affine, 'T3 does not apply when an intermediate has the literal without its sign',
+        [], ["Fits 64 (total *ℤ (pos 0 -ℤ pos 2))"-"Fits 64 (total *ℤ pos 2)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    % dot's review of 89e1a29: an operation that occurs twice is bounded twice.
+    % The rule with one of the two says the same, but the match is structural.
+    g1_expect(cancel_pair, 'T3 does not apply when a repeated intermediate value is listed once',
+        [], ["\n    × Fits 64 (total +ℤ x)"-""], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    % A right fold runs the whole suffix, even for a step that ignores its value.
+    g1_expect(head_square, 'T3 does not apply when the rule skips the values of the rest',
+        [], ["RightFitsMulItemItem base rest × Fits 64 (x *ℤ x)"-"Fits 64 (x *ℤ x)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t2(_)])),
+    % (acc * -2 - item) + 1 is another tree, with other intermediate values.
+    g1_expect(neg_affine, 'T3 does not apply when the code groups the step another way',
+        ["acc * -2 - (item + 1)"-"acc * -2 - item + 1"], [], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    g1_expect(neg_affine, 'does not match an ensures that groups the step another way',
+        ["-ℤ (x +ℤ pos 1)"-"-ℤ x +ℤ pos 1"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    g1_expect(sum_squares, 'does not match an ensures that squares the total',
+        ["total +ℤ x *ℤ x"-"total +ℤ x *ℤ total"], [], [],
+        rewrite(not_shown(no_match(_, _)), [t1(_), t3(_)])),
+    % acc += E is acc = acc + (E), and the two spellings are the same step.
+    g1_expect(sum_squares, 'matches the step written without the compound assignment',
+        ["acc += item * item"-"acc = acc + item * item"], [], [],
+        rewrite(matched, [t1(_), t3(_)])),
+    g1_expect(horner, 'T3 does not apply to a compound assignment that groups the step another way',
+        ["acc = acc * 10 + item"-"acc *= 10 + item"], [], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    % A step that reads another parameter: the rule is not given its value.
+    g1_expect(horner, 'T3 does not apply to a step that reads the seed',
+        ["acc * 10 + item"-"acc * 10 + seed"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_reads_acc_and_item])), [t1(_)])),
+    % A step with no operation is not one the rule covers.
+    g1_expect(horner, 'T3 does not apply to a step with no operation',
+        ["acc * 10 + item"-"item"], [], [],
+        rewrite(not_shown(does_not_apply(t3, [fits_def_matches_step, step_reads_acc_and_item])), [t1(_)])),
+    % Every foldr in the rule must fold with the step.
+    g1_expect(sub_square_right, 'T3 does not apply when one foldr of the rule folds with another step',
+        [], ["base rest *ℤ foldr (λ item total. item -ℤ total *ℤ total)"-
+             "base rest *ℤ foldr (λ item total. item -ℤ total)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t2(_)])),
+    g1_expect(poly_right, 'T3 does not apply when a foldr starts from the item',
+        [], ["(pos 10 *ℤ foldr (λ item total. item +ℤ pos 10 *ℤ total) base rest)"-
+             "(pos 10 *ℤ foldr (λ item total. item +ℤ pos 10 *ℤ total) x rest)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t2(_)])),
+    g1_expect(sum_squares, 'T3 does not apply when a rule binder is named Fits',
+        [], ["(x ∷ rest) =\n    Fits 64 total\n    × Fits 64 (x *ℤ x)"-
+             "(Fits ∷ rest) =\n    Fits 64 total\n    × Fits 64 (Fits *ℤ Fits)"], [],
+        rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
+    % Every operator the step uses must be imported, and -ℤ for a negative
+    % literal, even in a step that subtracts nothing.
+    g1_expect(horner, 'T3 is unknown when one of the operator imports is missing',
+        [], ["◌*ℤ◌, ◌+ℤ◌"-"◌+ℤ◌"], [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t1(_)])),
+    Neg = ["pos 10"-"(pos 0 -ℤ pos 3)"],
+    NegSpecs = ["*ℤ pos 10)"-"*ℤ (pos 0 -ℤ pos 3))", "*ℤ pos 10 "-"*ℤ (pos 0 -ℤ pos 3) "],
+    g1_expect(horner, 'T3 is unknown when a negative literal has no -ℤ import',
+        ["acc * 10"-"acc * -3"|Neg], NegSpecs, [],
+        rewrite(not_shown(unknown(t3, [operators_resolved])), [t1(_)])),
+    g1_expect(horner, 'matches a negative literal with the -ℤ import',
+        ["acc * 10"-"acc * -3"|Neg], ["◌+ℤ◌"-"◌+ℤ◌, ◌-ℤ◌"|NegSpecs], [],
+        rewrite(matched, [t1(_), t3(_)])),
+    g1_expect(horner, 'T1 does not apply to a literal outside i64',
+        ["acc * 10"-"acc * 9223372036854775808"], [], [],
+        rewrite(not_shown(does_not_apply(t1, [step_arith_only(loop)])), [])),
+    % dot's review of 89e1a29: rustc refuses a part made of literals only that
+    % overflows, so T1 doesn't apply, though the matching rule (which admits
+    % only the empty list) and ensures are here.
+    g1_expect(horner, 'T1 does not apply to an overflowing part made of literals only',
+        ["acc * 10 + item"-"(9223372036854775807 + 1) * 0",
+         "λ total x. total *ℤ pos 10 +ℤ x"-"λ _ _. (pos 9223372036854775807 +ℤ pos 1) *ℤ pos 0"],
+        ["(x ∷ rest)"-"(_ ∷ rest)", "Fits 64 (total *ℤ pos 10)"-"Fits 64 (pos 9223372036854775807 +ℤ pos 1)",
+         "(total *ℤ pos 10 +ℤ x) rest"-"((pos 9223372036854775807 +ℤ pos 1) *ℤ pos 0) rest"], [],
+        rewrite(not_shown(does_not_apply(t1, [step_arith_only(loop)])), [])),
+    g1_expect(horner, 'matches the same step when the part made of literals fits',
+        ["acc * 10 + item"-"(9223372036854775806 + 1) * 0",
+         "λ total x. total *ℤ pos 10 +ℤ x"-"λ _ _. (pos 9223372036854775806 +ℤ pos 1) *ℤ pos 0"],
+        ["(x ∷ rest)"-"(_ ∷ rest)", "Fits 64 (total *ℤ pos 10)"-"Fits 64 (pos 9223372036854775806 +ℤ pos 1)",
+         "(total *ℤ pos 10 +ℤ x) rest"-"((pos 9223372036854775806 +ℤ pos 1) *ℤ pos 0) rest"], [],
+        rewrite(matched, [t1(_), t3(_)])).
+
+% `-` and digits is one literal, i64::MIN included; other negations are not read.
+test_g1_negative_literals :-
+    check('G1: the reader reads a negative literal, and i64::MIN',
+        ( step_golden(neg_affine, Rt, _), rt_function(Rt, Fn),
+          Fn = fn(_, _, _, _, [_, for(item, items, [assign(acc, set, E)]), _]),
+          E == op(sub, op(mul, var(acc), int(-2)), op(add, var(item), int(1))),
+          run_function(Fn, [[4], 3], [], returned(-11)),
+          edit("acc * -2 - (item + 1)"-"acc - -9223372036854775808", Rt, Rt2),
+          rt_function(Rt2, Fn2),
+          run_function(Fn2, [[4], -1], [], returned(9223372036854775807)),
+          run_function(Fn2, [[4], 0], [], panic(overflow(sub))) )),
+    check('G1: `acc -2` is a subtraction',
+        ( step_golden(neg_affine, Rt3, _), edit("acc * -2 - (item + 1)"-"acc -2", Rt3, Rt4),
+          rt_function(Rt4, fn(_, _, _, _, [_, for(_, _, [assign(acc, set, E4)]), _])),
+          E4 == op(sub, var(acc), int(2)) )),
+    check('G1: the reader refuses the negation of a name',
+        ( step_golden(neg_affine, Rt5, Sp5), edit("acc * -2"-"acc * -item", Rt5, Rt6),
+          rewrite_check(Rt6, Sp5, [], not_in_fragment(_)) )).
+
+%% ============================================================
 %% plunit
 %% ============================================================
 
@@ -976,6 +1152,10 @@ test(steps_mutants)         :- no_failures(test_steps_rewrite_mutants).
 test(right_folds_match)     :- no_failures(test_list_fold_rewrite_check).
 test(right_folds_samples)   :- no_failures(test_list_fold_theorem_samples).
 test(right_folds_mutants)   :- no_failures(test_list_fold_rewrite_mutants).
+test(g1_match)              :- no_failures(test_g1_match).
+test(g1_samples)            :- no_failures(test_g1_samples).
+test(g1_mutants)            :- no_failures(test_g1_mutants).
+test(g1_negative_literals)  :- no_failures(test_g1_negative_literals).
 test(factorial_not_shown)   :- no_failures(test_factorial_rewrite_claims_nothing).
 test(flip_match)            :- no_failures(test_flip_rewrite_check).
 test(flip_samples)          :- no_failures(test_flip_theorem_samples).
@@ -1106,6 +1286,14 @@ test(samples_after_match) :-
     run_fixture(['--samples'], sub_fold, Code, Out),
     assertion(Code == 0),
     assertion(sub_string(Out, _, _, _, "samples: no mismatch on ")).
+
+test(several_operations_matched) :-
+    forall(member(Name, [neg_affine, sub_square_right]),
+        (   run_fixture(['--samples'], Name, Code, Out),
+            assertion(Code == 0),
+            assertion(sub_string(Out, 0, _, _, "matched: ")),
+            assertion(sub_string(Out, _, _, _, "samples: no mismatch on "))
+        )).
 
 test(two_functions_matched) :-
     run_fixture(['--samples'], is_even, Code, Out),
