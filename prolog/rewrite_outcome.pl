@@ -8,16 +8,17 @@
 % wrong theorem (a test option the command doesn't offer) can produce.
 %
 % Exit codes:
-%   0  matched (and, with --samples, no sampled mismatch)
+%   0  matched and any requested sampling completed without a mismatch
 %   2  inconclusive: not shown, not in the checker's fragment, AnTT text that
 %      maraca-pl didn't fully check, or sampling that couldn't run
-%   1  a syntax refusal, a checker error, a sampled mismatch, a usage error
+%   1  a syntax refusal, a checker error, a sampled mismatch or counter-example, a usage error
 %      or a setup failure (such as a missing lexer)
 
 :- module(rewrite_outcome, [
     syntax_outcome/4,       % +File, +SyntaxResult, -Code, -Line
     rewrite_outcome/3,      % +RewriteReport, -Code, -Line
     sample_outcome/3,       % +SamplesReport, -Code, -Lines
+    search_outcome/3,       % +SourceFreeReport, -Code, -Lines
     worst_code/2            % +Codes, -Code (a file with several functions)
 ]).
 
@@ -98,6 +99,26 @@ sample_outcome(checker_error(E), 1, [Line]) :- !,
     format(string(Line), "checker error: ~q", [E]).
 sample_outcome(Other, 1, [Line]) :-
     format(string(Line), "checker error: unexpected samples report ~q", [Other]).
+
+%% search_outcome(+Report, -Code, -Lines)
+%  Only a completed search with at least one admitted input can pass.
+search_outcome(Report, 1, ["checker error: incomplete search report"]) :-
+    \+ ground(Report), !.
+search_outcome(source_skipped(report(stats(N, H, R, S), [])), Code, [Line]) :-
+    maplist(integer, [N,H,R,S]), H >= 0, R >= S, S >= 0, N =:= H + R, !,
+    (   H > 0
+    ->  Code = 0,
+        format(string(Line), "no counterexample: requires held on ~d of ~d sampled inputs", [H, N])
+    ;   Code = 2,
+        format(string(Line), "inconclusive: requires held on none of ~d sampled inputs", [N])
+    ).
+search_outcome(source_skipped(report(_, Cs)), 1, Lines) :- is_list(Cs), Cs \== [], !,
+    maplist([C,L]>>format(string(L), "counterexample: ~q", [C]), Cs, Lines).
+search_outcome(source_skipped(Why), 2, [Line]) :-
+    ( Why = missing_contract(_) ; Why = not_in_fragment(_) ), !,
+    format(string(Line), "inconclusive: ~q", [Why]).
+search_outcome(Other, 1, [Line]) :-
+    format(string(Line), "checker error: unexpected search report ~q", [Other]).
 
 %% worst_code(+Codes, -Code): the exit code for a file with several
 %  functions, the worst of theirs: 1, then 2, then 0.

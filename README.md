@@ -96,6 +96,7 @@ other recursions with two calls combined by `+`, `-` or `*`.
 ```sh
 swipl scripts/rewrite_check.pl path/to/file.rt path/to/specs/Lib.antt
 swipl scripts/rewrite_check.pl --samples path/to/file.rt path/to/specs/Lib.antt
+swipl scripts/rewrite_check.pl --counterexamples path/to/file.rt path/to/specs/Lib.antt
 ```
 
 It checks the syntax of both files, then rewrites the function with named
@@ -131,6 +132,33 @@ the line says so; the requires' bound may be at most 1000, the loop fuel, and
 a larger one is not shown. For the loop over the last few values it is the
 same, except that a requires with no bound is sampled up to the first repeat,
 which must come within 1000 steps.
+
+For folds, the rule that replaces checked i64 operations with integer
+arithmetic (T3) needs exactly one signature for the precondition's definition.
+The definition must bound the intermediate operations in evaluation order,
+including repeated operations. A step with literals also needs the name
+`pos` free for the integer constructor inside the rewritten lambda.
+
+### Searching for counterexamples
+
+Use `--counterexamples` to evaluate the written contracts after a match or
+a `not shown` result. The checker interprets the function and its contracts
+in SWI-Prolog. It **skips comparison with the Prolog source**. It tries
+boundary inputs followed by up to 2,000 random inputs (seed 1, random lists
+up to length 6). On inputs that satisfy `requires`, it checks for a panic
+or a returned value that violates `ensures`. The panic check is a test of
+the generator's arithmetic safety, even for a `#[partial]` function.
+
+The first counterexample is shrunk and printed with arguments in parameter
+order, and the command exits 1. A missing contract, no sampled input
+satisfying `requires`, or exhausted fuel under `requires` makes the search
+inconclusive (exit 2). Both clauses are required in this mode. A clean
+search covers only the sampled inputs and leaves the rewrite's exit code
+unchanged. Only a match with a completed, clean search exits 0.
+
+The Prolog API `contract_search(Rt, Specs, Options, source_skipped(Report))`
+in `prolog/contract_search.pl` runs the search alone. The existing
+`contract_search/5` also compares with a supplied source predicate.
 
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in

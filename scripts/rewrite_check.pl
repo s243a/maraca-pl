@@ -3,7 +3,7 @@
 % Copyright (c) 2025 John William Creighton (@s243a)
 %
 % Rewrite check for a Rattle function and its specs file:
-%     swipl scripts/rewrite_check.pl [--samples] FILE.rt SPECS.antt
+%     swipl scripts/rewrite_check.pl [--samples|--counterexamples] FILE.rt SPECS.antt
 %
 % Checks the syntax of both files first (maraca_syntax, antt_syntax), then
 % rewrites the function with the checker's theorems and compares the result
@@ -13,6 +13,8 @@
 %
 % --samples also runs the theorems' own statements on boundary and random
 % inputs (theorem_samples/4). That covers those inputs only.
+% --counterexamples instead evaluates the written contracts on sampled inputs
+% even after "not shown". It skips comparison with the Prolog source.
 %
 % A file with several functions (S2.5's is_even and is_odd) is checked one
 % function at a time, in file order; each line then starts with the
@@ -34,25 +36,27 @@
 
 main :-
     current_prolog_flag(argv, Argv),
-    (   args(Argv, Samples, Rt, Specs)
+    (   args(Argv, Mode, Rt, Specs)
     ->  true
-    ;   format(user_error, "usage: swipl scripts/rewrite_check.pl [--samples] FILE.rt SPECS.antt~n", []),
+    ;   format(user_error, "usage: swipl scripts/rewrite_check.pl [--samples|--counterexamples] FILE.rt SPECS.antt~n", []),
         halt(1)
     ),
-    catch(run(Samples, Rt, Specs, Code), E, crashed(E, Code)),
+    catch(run(Mode, Rt, Specs, Code), E, crashed(E, Code)),
     halt(Code).
 
-args(['--samples', Rt, Specs], true, Rt, Specs) :- !.
-args([Rt, Specs], false, Rt, Specs) :- Rt \== '--samples', Specs \== '--samples'.
+args(['--samples', Rt, Specs], samples, Rt, Specs) :- !.
+args(['--counterexamples', Rt, Specs], counterexamples, Rt, Specs) :- !.
+args([Rt, Specs], none, Rt, Specs) :-
+    \+ (member(A, [Rt, Specs]), memberchk(A, ['--samples', '--counterexamples'])).
 
-run(Samples, RtFile, SpecsFile, Code) :-
+run(Mode, RtFile, SpecsFile, Code) :-
     load_checker(Problems),
     (   Problems == []
     ->  read_text(RtFile, Rt), read_text(SpecsFile, Specs),
         syntax(RtFile, Rt, SpecsFile, Specs, SCode),
         (   SCode =:= 0
         ->  function_options(Rt, FnOpts),
-            maplist(check_function(Samples, Rt, Specs), FnOpts, Codes),
+            maplist(check_function(Mode, Rt, Specs), FnOpts, Codes),
             worst(Codes, Code)
         ;   Code = SCode
         )
@@ -90,9 +94,11 @@ load_checker(Problems) :-
                             maraca_syntax:rt_check_text/2,
                             rattle_contract_search:rt_function/2,
                             rattle_contract_search:rt_functions/2,
+                            rattle_contract_search:contract_search/4,
                             rattle_rewrite_check:rewrite_check/4,
                             rattle_rewrite_check:theorem_samples/4,
                             rewrite_outcome:rewrite_outcome/3,
+                            rewrite_outcome:search_outcome/3,
                             rewrite_outcome:worst_code/2]),
                  \+ defined(P) ),
             Missing),
@@ -138,11 +144,11 @@ function_options(Rt, FnOpts) :-
     ;   FnOpts = [[]]
     ).
 
-check_function(Samples, Rt, Specs, Opts, Code) :-
+check_function(Mode, Rt, Specs, Opts, Code) :-
     ( Opts = [function(N)] -> format(string(Prefix), "~w: ", [N]) ; Prefix = "" ),
     rattle_rewrite_check:rewrite_check(Rt, Specs, Opts, Report),
     report(Prefix, Report, RCode),
-    samples(Samples, Prefix, Opts, Report, Rt, Specs, RCode, Code).
+    additional_check(Mode, Prefix, Opts, Report, Rt, Specs, RCode, Code).
 
 worst(Codes, Code) :- rewrite_outcome:worst_code(Codes, Code).
 
@@ -151,13 +157,22 @@ report(Prefix, Report, Code) :-
     print_line(Prefix, Line).
 
 % --samples runs only after a match: without one the theorems don't apply.
-samples(false, _, _, _, _, _, Code, Code) :- !.
-samples(true, Prefix, Opts, rewrite(matched, _), Rt, Specs, 0, Code) :- !,
+additional_check(none, _, _, _, _, _, Code, Code).
+additional_check(samples, Prefix, Opts, rewrite(matched, _), Rt, Specs, 0, Code) :- !,
     rattle_rewrite_check:theorem_samples(Rt, Specs, Opts, S),
     rewrite_outcome:sample_outcome(S, Code, Lines),
     maplist(print_line(Prefix), Lines).
-samples(true, Prefix, _, _, _, _, Code, Code) :-
+additional_check(samples, Prefix, _, _, _, _, Code, Code) :-
     print_line(Prefix, "samples: not run (no match)").
+% A counter-example overrides the rewrite. A clean search cannot upgrade it.
+additional_check(counterexamples, Prefix, Opts, rewrite(_, _), Rt, Specs, RCode, Code) :- !,
+    print_line(Prefix, "counterexamples: sampled inputs only (Prolog source comparison skipped)"),
+    rattle_contract_search:contract_search(Rt, Specs, Opts, Search),
+    rewrite_outcome:search_outcome(Search, SCode, Lines),
+    maplist(print_line(Prefix), Lines),
+    worst([RCode, SCode], Code).
+additional_check(counterexamples, Prefix, _, _, _, _, Code, Code) :-
+    print_line(Prefix, "counterexamples: not run").
 
 print_line(_, "") :- !.
 print_line(Prefix, L) :- format("~s~s~n", [Prefix, L]).

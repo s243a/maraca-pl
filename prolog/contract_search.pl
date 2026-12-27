@@ -111,6 +111,7 @@
 % are reported.
 
 :- module(rattle_contract_search, [
+    contract_search/4,          % +RtText, +SpecsText, +Options, -source_skipped(Report)
     contract_search/5,          % +RtText, +SpecsText, :Source, +Options, -Report
     classify_input/5,           % +RtText, +SpecsText, :Source, +Args, -Verdict
     rt_function/2,              % +RtText, -fn(Name, Params, Requires, Ensures, Body)
@@ -150,6 +151,13 @@ fragment_error(What) :- throw(rattle_fragment(not_in_fragment(What))).
 %% Search
 %% ============================================================
 
+%% contract_search(+RtText, +SpecsText, +Options, -source_skipped(Report))
+%  Check the contracts alone, stopping at the first counter-example. The
+%  wrapper distinguishes this from a search that also compared with the
+%  Prolog source, even on an inconclusive run.
+contract_search(RtText, SpecsText, Options, source_skipped(Report)) :-
+    search(RtText, SpecsText, skip, Options, Report).
+
 %% contract_search(+RtText, +SpecsText, :Source, +Options, -Report)
 %  Source is called as call(Source, Args, Result), with Args the function's
 %  arguments in parameter order; it gives the Prolog source's result.
@@ -164,6 +172,9 @@ fragment_error(What) :- throw(rattle_fragment(not_in_fragment(What))).
 %  Stats = stats(Checked, RequiresHeld, RequiresRefused, RequiresStronger);
 %  each counter-example is cex(Kind, Args, Detail).
 contract_search(RtText, SpecsText, Source, Options, Report) :-
+    search(RtText, SpecsText, compare(Source), Options, Report).
+
+search(RtText, SpecsText, Source, Options, Report) :-
     catch(contract_search_(RtText, SpecsText, Source, Options, Report),
           rattle_fragment(R), Report = R).
 
@@ -182,11 +193,19 @@ contract_search_(RtText, SpecsText, Source, Options, report(Stats, Cexs)) :-
     findall(Args, edge_inputs(Range, Params, Args), Edge),
     findall(Args, ( between(1, Runs, _), random_args(Range, Params, MaxLen, Args) ), Random),
     append(Edge, Random, Inputs),
-    foldl(check_one(Specs, Fn, Source), Inputs, s(0,0,0,0,[]), s(N, H, R, S, Found0)),
+    check_inputs(Inputs, Specs, Fn, Source, s(0,0,0,0,[]), s(N, H, R, S, Found0)),
     Stats = stats(N, H, R, S),
     reverse(Found0, Found1),
     first_per_kind(Found1, Firsts),
     maplist(shrink(Range, Specs, Fn, Source), Firsts, Cexs).
+
+% In standalone mode a later out-of-fuel input must not erase a witness.
+% The source-comparing API still searches for the first of each kind.
+check_inputs(_, _, _, skip, State, State) :- State = s(_,_,_,_,[_|_]), !.
+check_inputs([], _, _, _, State, State).
+check_inputs([Args|Rest], Specs, Fn, Source, State0, State) :-
+    check_one(Specs, Fn, Source, Args, State0, State1),
+    check_inputs(Rest, Specs, Fn, Source, State1, State).
 
 % The function to search: the one named by function(Name), else the file's
 % only function.
@@ -225,7 +244,7 @@ classify_input(RtText, SpecsText, Source, Args, Options, Verdict) :-
     catch(( option_function(RtText, Options, Fn),
             check_contract_imports(RtText, Fn),
             specs_defs(SpecsText, Specs),
-            classify(Specs, Fn, Source, Args, Verdict) ),
+            classify(Specs, Fn, compare(Source), Args, Verdict) ),
           rattle_fragment(R), Verdict = R).
 
 check_one(Specs, Fn, Source, Args, s(N0,H0,R0,S0,F0), s(N,H,R,S,F)) :-
@@ -249,7 +268,8 @@ check_contract_imports(RtText, fn(_, _, Req, Ens, _)) :-
            ;   fragment_error(not_imported(N))
            )).
 
-%% classify(+Specs, +Fn, :Source, +Args, -Verdict)
+%% classify(+Specs, +Fn, +Source, +Args, -Verdict)
+%  Source is skip or compare(Goal), also while shrinking a counter-example.
 classify(Specs, Fn, Source, Args, Verdict) :-
     run_function(Fn, Args, [], Outcome),
     eval_contract(Specs, Fn, Args, requires, Req),
@@ -262,7 +282,7 @@ classify(Specs, Fn, Source, Args, Verdict) :-
             eval_contract(Specs, Fn, Args, ensures(Result), Ens),
             (   Ens \== true
             ->  Verdict = held(cex(ensures_violated, result(Result)))
-            ;   source_result(Source, Args, Expected),
+            ;   Source = compare(Goal), source_result(Goal, Args, Expected),
                 Expected \== Result
             ->  Verdict = held(cex(source_mismatch, result(Result, source(Expected))))
             ;   Verdict = held(ok)
@@ -292,14 +312,19 @@ exclude_kind(K, [C|Cs], Out) :-
     ( C = cex(K, _, _) -> Out = Out1 ; Out = [C|Out1] ),
     exclude_kind(K, Cs, Out1).
 
-%% shrink(+Specs, +Fn, :Source, +Cex0, -Cex): greedy, keeps the kind.
+%% shrink(+Range, +Specs, +Fn, +Source, +Cex0, -Cex): greedy, keeps the kind.
 shrink(Range, Specs, Fn, Source, cex(K, Args0, D0), Cex) :-
     (   smaller(Args0, Args1),
         args_in_range(Range, Args1),
-        classify(Specs, Fn, Source, Args1, held(cex(K, D1)))
+        shrink_verdict(Specs, Fn, Source, Args1, held(cex(K, D1)))
     ->  shrink(Range, Specs, Fn, Source, cex(K, Args1, D1), Cex)
     ;   Cex = cex(K, Args0, D0)
     ).
+
+% A shorter candidate can exhaust the loop fuel even when the original
+% input returned. Keep the concrete witness if that candidate can't run.
+shrink_verdict(Specs, Fn, Source, Args, Verdict) :-
+    catch(classify(Specs, Fn, Source, Args, Verdict), rattle_fragment(_), fail).
 
 args_in_range(range(Lo, Hi), Args) :-
     forall(( member(A, Args), integer(A) ), ( A >= Lo, A =< Hi )).
@@ -929,7 +954,7 @@ split_on_vsep([vsep|Ts], [[]|Ds]) :- !, split_on_vsep(Ts, Ds).
 split_on_vsep([T|Ts], [[T|D]|Ds]) :- split_on_vsep(Ts, [D|Ds]).
 
 read_decl([rw(from)|Toks], Eqs, Eqs) :- !, import_decl(Toks, _).
-read_decl(Decl, Eqs, Eqs) :- append(_, [rw(:)|_], Decl), \+ memberchk(rw(=), Decl), !.
+read_decl(Decl, Eqs, Eqs) :- sig_decl(Decl, _, _), !.
 read_decl([name(N)|Rest], Eqs, [N-eq(Pats, Body)|Eqs]) :-
     append(PatToks, [rw(=)|BodyToks], Rest), !,
     (   phrase(pats(Pats), PatToks), phrase(t_equiv(Body), BodyToks)
@@ -937,6 +962,12 @@ read_decl([name(N)|Rest], Eqs, [N-eq(Pats, Body)|Eqs]) :-
     ;   fragment_error(specs_equation(N))
     ).
 read_decl(_, _, _) :- fragment_error(specs_declaration).
+
+% Skip a signature when collecting equations only if the signature reader
+% sees it too. Other declarations with a colon can introduce names as well.
+sig_decl(Decl, N, Ty) :-
+    ( Decl = [rw(pub)|Rest] -> true ; Rest = Decl ),
+    Rest = [name(N), rw(:)|Ty], Ty = [_|_], \+ memberchk(rw(=), Ty).
 
 % zero, suc, pos and negsuc, in a pattern, and zero, suc and negsuc in a body,
 % must be imported from their module: without the import, AnTT would read the
@@ -990,12 +1021,14 @@ specs_imports(Text, Imports) :-
     split_decls(Toks, Decls),
     decls_imports(Decls, Imports).
 
-% The imports of a specs file's declarations; a name imported from two
-% modules is refused. specs_defs/2 resolves constructors through this too.
+% Refuse a name imported from two modules or also declared locally, even
+% when its local signature has no equation. specs_defs/2 uses this too.
 decls_imports(Decls, Imports) :-
     findall(Is, ( member([rw(from)|D], Decls), import_decl(D, Is) ), Iss),
     append(Iss, Imports),
     (   member('import'(M1, N), Imports), member('import'(M2, N), Imports), M1 \== M2
+    ->  fragment_error(ambiguous_import(N))
+    ;   member(D, Decls), sig_decl(D, N, _), memberchk('import'(_, N), Imports)
     ->  fragment_error(ambiguous_import(N))
     ;   true
     ).
@@ -1009,11 +1042,7 @@ specs_signatures(Text, Sigs) :-
     ),
     resolved_kinds(Text, Toks0, Toks),
     split_decls(Toks, Decls),
-    findall(sig(N, Ty),
-            ( member(D0, Decls),
-              ( D0 = [rw(pub)|D] -> true ; D = D0 ),
-              D = [name(N), rw(:)|Ty], \+ memberchk(rw(=), Ty) ),
-            Sigs).
+    findall(sig(N, Ty), ( member(D, Decls), sig_decl(D, N, Ty) ), Sigs).
 
 import_decl(Toks, Imports) :-
     (   Toks = [Mod, rw(use)|NameToks],
@@ -1143,7 +1172,7 @@ call_prim(suc, [N], _, V) :- !,
 call_prim(negsuc, [N], _, V) :- !,
     ( integer(N), N >= 0 -> V is -N - 1 ; fragment_error(negsuc_of(N)) ).
 call_prim(fits, [Bits, N], _, V) :- !,
-    ( integer(Bits), integer(N) -> true ; fragment_error(fits_arguments) ),
+    ( integer(Bits), Bits > 0, integer(N) -> true ; fragment_error(fits_arguments) ),
     Least is -(1 << (Bits-1)), Greatest is (1 << (Bits-1)) - 1,
     ( N >= Least, N =< Greatest -> V = true ; V = false ).
 % A definition is pure, so its value for arguments it has had before is
