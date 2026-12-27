@@ -11,9 +11,8 @@
 % that code as files in tests/fixtures/rewrite/: the same text, so the same
 % edits make the same mutants. Each file there equals UnifyWeaver's golden
 % file of that name (len_from_max, a test predicate with base i64::MAX, has
-% no golden file and was written out from the generator). Checks that
-% compare with the counter-example search stay in UnifyWeaver, since the
-% search compares with the Prolog source.
+% no golden file and was written out from the generator). The standalone
+% counter-example search checks the contracts without the Prolog source.
 
 % Load library(yall) first, as a host program may: then the lambdas in the
 % modules below are compiled at load time, and a lambda's global variables
@@ -1425,6 +1424,36 @@ test(window_walk)           :- no_failures(test_window_walk).
 test(window_mutants)        :- no_failures(test_window_mutants).
 test(tail_if)               :- no_failures(test_tail_if).
 
+% A second signature invalidates the evidence in either order, even when
+% identical. The right fold uses the same T3 obligation as the left.
+test(duplicate_fold_signature) :-
+    golden_rt(sub_right, Rt), golden_specs(sub_right, Sp),
+    Sig = "pub RightDifferencesFit : ℤ → List ℤ → Type 0",
+    forall(member(Other, [Sig, "RightDifferencesFit : ℤ → Type 0"]),
+           ( atomics_to_string([Other, "\n", Sig], Both),
+             edit(Sig-Both, Sp, Bad),
+             rewrite_check(Rt, Bad, [], R),
+             assertion(R = rewrite(not_shown(does_not_apply(t3, [def_signature_matches])), [t2(_)])) )).
+
+wrong_source(_, 42).
+
+test(source_comparison_is_explicit, [nondet]) :-
+    golden_rt(test_sum, Rt), golden_specs(test_sum, Sp),
+    contract_search(Rt, Sp, [runs(0)], Free),
+    assertion(Free = source_skipped(report(stats(40, _, _, _), []))),
+    contract_search(Rt, Sp, wrong_source, [runs(0)], Compared),
+    assertion(Compared = report(_, [cex(source_mismatch, [[],0], result(0, source(42)))])),
+    classify_input(Rt, Sp, wrong_source, [[],0], Verdict),
+    assertion(Verdict == held(cex(source_mismatch, result(0, source(42))))).
+
+% MAX runs one iteration. Halving it while shrinking exceeds the loop fuel.
+test(shrinking_keeps_witness, [nondet]) :-
+    Rt = "pub fn f(n: i64) -> i64 requires { pos 2 ≤ℤ n } ensures { result ≡ pos 1 }
+          { for _ in n..=9223372036854775807 { } 0 }",
+    contract_search(Rt, "", [runs(0)], R),
+    assertion(R == source_skipped(report(stats(4,1,3,0),
+        [cex(ensures_violated,[9223372036854775807],result(0))]))).
+
 :- end_tests(rewrite_check).
 
 %% ============================================================
@@ -1434,6 +1463,14 @@ test(tail_if)               :- no_failures(test_tail_if).
 % A sampled mismatch exits 1, overriding the match. Only a deliberately
 % wrong theorem gives one, so this is pinned through rewrite_outcome.
 :- begin_tests(rewrite_outcome).
+
+test(search_requires_coverage) :-
+    forall(member(Report-Want, [source_skipped(report(stats(5,0,5,0), []))-2,
+                                source_skipped(not_in_fragment(loop_out_of_fuel))-2,
+                                source_skipped(report(stats(5,6,0,0), []))-1,
+                                source_skipped(report(stats(5,5,0,0), _))-1,
+                                report(stats(5,5,0,0), [])-1]),
+           ( search_outcome(Report, Code, _), assertion(Code == Want) )).
 
 test(sampled_mismatch_exits_1) :-
     golden_rt(sub_right, Rt), golden_specs(sub_right, Sp),
@@ -1531,6 +1568,88 @@ run_fixture(Opts, Name, Code, Out) :-
     fixture(Name, '.rt', Rt), fixture(Name, '_specs.antt', Sp),
     append(Opts, [Rt, Sp], Args),
     run_command(Root, Args, Code, Out).
+
+run_mutant(Mode, Name, Which, Edits, Code, Out) :-
+    repo_root(Root), fixture(Name, '.rt', Rt), fixture(Name, '_specs.antt', Sp),
+    ( Which == rt -> golden_rt(Name, Original), Args = [Mode,F,Sp]
+    ; Which == specs, golden_specs(Name, Original), Args = [Mode,Rt,F] ),
+    foldl(edit, Edits, Original, Text),
+    setup_call_cleanup(tmp_file_stream(text, F, S),
+        ( set_stream(S, encoding(utf8)), write(S, Text), close(S),
+          run_command(Root, Args, Code, Out) ),
+        delete_file(F)).
+
+test(conflicting_signature_skips_samples) :-
+    run_mutant('--samples', test_sum, specs,
+        ["→ Type 0"-"→ Type 0\nPrefixSumsFit : ℤ → Type 0"], Code, Out),
+    assertion(Code == 2),
+    assertion(Out == "not shown: does_not_apply(t3,[def_signature_matches])\nsamples: not run (no match)\n").
+
+test(captured_literal_constructor) :-
+    run_mutant('--samples', count_items, rt,
+        ["λ total _. total"-"λ pos _. pos", "mut acc"-"mut pos",
+         "acc +="-"pos +=", "\n    acc\n"-"\n    pos\n"], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not shown: does_not_apply(t3,[step_literals_unshadowed])")).
+
+test(non_arithmetic_step) :-
+    run_mutant('--samples', test_sum, rt, ["acc += item"-"acc += true"], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not shown: does_not_apply(t1,[step_arith_only(loop)])")).
+
+test(search_clean) :-
+    run_fixture(['--counterexamples'], sub_right, Code, Out),
+    assertion(Code == 0),
+    assertion(sub_string(Out, _, _, _, "Prolog source comparison skipped")),
+    assertion(sub_string(Out, _, _, _, "no counterexample: requires held on ")).
+
+% Both additions overflow at MAX + 1 although their difference would be 0.
+test(search_intermediate_overflow) :-
+    Line = "\n    × Fits 64 (total +ℤ x)",
+    run_mutant('--counterexamples', cancel_pair, specs, [Line-"", Line-""], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, _, _, _, "fits_def_matches_step")),
+    assertion(sub_string(Out, _, _, _, "cex(panic_under_requires,[[1],9223372036854775807],overflow(add))")).
+
+test(search_wrong_ensures) :-
+    run_mutant('--counterexamples', test_sum, rt, ["total +ℤ x"-"total -ℤ x"], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, _, _, _, "cex(ensures_violated,[[1],0],result(1))")).
+
+test(search_witness_before_fuel_exhaustion) :-
+    run_mutant('--counterexamples', period_six, rt,
+        ["if n == 0 { 0 }"-"if n == 0 { 1 }"], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, _, _, _, "cex(ensures_violated,[0],result(1))")).
+
+test(search_out_of_fuel) :-
+    run_fixture(['--counterexamples'], period_six, Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, _, _, _, "inconclusive: not_in_fragment(loop_out_of_fuel)")).
+
+% The reordered conjunction has the same truth value. A clean search still
+% cannot establish T3's structural requirement on operation order.
+test(search_cannot_upgrade_reordered_checks) :-
+    A = "    × Fits 64 (total *ℤ (pos 0 -ℤ pos 2))", B = "    × Fits 64 (x +ℤ pos 1)",
+    atomics_to_string([A, "\n", B], AB), atomics_to_string([B, "\n", A], BA),
+    run_mutant('--counterexamples', neg_affine, specs, [AB-BA], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, _, _, _, "fits_def_matches_step")),
+    assertion(sub_string(Out, _, _, _, "no counterexample: ")).
+
+test(search_missing_contract) :-
+    run_fixture(['--counterexamples'], is_even, Code, Out),
+    assertion(Code == 2),
+    forall(member(Name, ["is_even", "is_odd"]),
+           ( string_concat(Name, ": inconclusive: missing_contract(requires)", Msg),
+             assertion(sub_string(Out, _, _, _, Msg)) )).
+
+test(search_malformed_annotation) :-
+    run_mutant('--counterexamples', test_sum, specs,
+        ["PrefixSumsFit : ℤ"-"PrefixSumsFit ℤ"], Code, Out),
+    assertion(Code == 1),
+    assertion(sub_string(Out, 0, _, _, "syntax: ")),
+    assertion(\+ sub_string(Out, _, _, _, "counterexamples: ")).
 
 test(left_fold_matched) :-
     run_fixture([], test_sum, Code, Out),

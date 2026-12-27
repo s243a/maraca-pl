@@ -296,7 +296,7 @@ side_conditions(t1, [loop_shape(left_fold)|Cs]) :- loop_conditions(Cs).
 side_conditions(t2, [loop_shape(right_fold)|Cs]) :- loop_conditions(Cs).
 side_conditions(t3, [requires_is_fits_fold, fits_resolved, operators_resolved,
                      def_signature_matches, fits_def_matches_step,
-                     step_reads_acc_and_item]).
+                     step_reads_acc_and_item, step_literals_unshadowed]).
 side_conditions(compare(left), [ensures_is_result_equation, foldl_resolved, prelude_names_unshadowed]).
 side_conditions(compare(right), [ensures_is_result_equation, foldr_resolved, prelude_names_unshadowed]).
 side_conditions(t5, [loop_shape(flip_loop), flip_signature(fn), names_distinct(flip), init_bool_literal(state),
@@ -408,7 +408,7 @@ loop_facts(Dir, Params, Acc, Init, X, LoopBody, InitTerm, Step, Facts) :-
     ),
     i64_params(Params, Ps),
     (   Step = step(_, E1)
-    ->  expr_vars(E1, Rs),
+    ->  findall(V, sub_term(var(V), E1), Rs),
         fact_if(subset(Rs, [Acc, X|Ps]), step_reads_allowed(loop), F4),
         fact_if(arith_expr(E1), step_arith_only(loop), F5)
     ;   F4 = known_false(step_reads_allowed(loop)),
@@ -447,10 +447,6 @@ assigned_vars([S|Ss], Vs) :-
     ;   V1 = []
     ),
     assigned_vars(Ss, V2), append(V1, V2, Vs).
-
-expr_vars(var(N), [N]).
-expr_vars(int(_), []).
-expr_vars(op(_, L, R), Vs) :- expr_vars(L, A), expr_vars(R, B), append(A, B, Vs).
 
 arith_expr(var(_)).
 arith_expr(int(I)) :- i64_literal(I).
@@ -501,6 +497,9 @@ t3_facts(Dir, Params, Specs, SpecsText, Req, Acc, Init, X, Xs, Step, Facts) :-
     ;   F2 = []                                  % no evidence either way
     ),
     (   step_expr(Step, Acc, X, SE) -> F4 = step_reads_acc_and_item ; SE = none, F4 = known_false(step_reads_acc_and_item) ),
+    % T3 introduces pos under both lambda binders. If either binds pos,
+    % alpha comparison could accept a call to an integer as a constructor.
+    fact_if(\+ (step_part(SE, int(_)), memberchk(pos, [Acc, X])), step_literals_unshadowed, F5),
     imports_fact(Dir, Imports, Specs, SE, F2b),
     signature_fact(SpecsText, Def, F2c),
     (   Def == none -> F3 = []                   % nothing to match against
@@ -509,7 +508,7 @@ t3_facts(Dir, Params, Specs, SpecsText, Req, Acc, Init, X, Xs, Step, Facts) :-
     ->  F3 = [fits_def_matches_step]
     ;   F3 = [known_false(fits_def_matches_step)]
     ),
-    append([[F1], F2, F2b, F2c, F3, [F4]], Facts).
+    append([[F1], F2, F2b, F2c, F3, [F4, F5]], Facts).
 
 % The other names the definition and the ℤ fold use, each with the module the
 % generated specs import it from (dot's review of f7d80bc). R1 checks this
@@ -545,16 +544,16 @@ import_value(Imports, Specs, M, N, V) :-
     ;   V = missing
     ).
 
-% `[pub] N : ℤ → List ℤ → Type 0` for the requires' definition.
+% Exactly one `[pub] N : ℤ → List ℤ → Type 0` for the requires' definition.
+% As in def_signature_facts/3, a missing signature leaves the fact unknown.
 signature_fact(_, none, []) :- !.
 signature_fact(SpecsText, Def, Facts) :-
     specs_signatures(SpecsText, Sigs),
-    (   memberchk(sig(Def, Ty), Sigs)
-    ->  (   Ty == [name('ℤ'), rw('→'), name('List'), name('ℤ'), rw('→'), rw('Type'), num(0, true)]
-        ->  Facts = [def_signature_matches]
-        ;   Facts = [known_false(def_signature_matches)]
-        )
-    ;   Facts = []
+    findall(Ty, member(sig(Def, Ty), Sigs), Tys),
+    (   Tys == [] -> Facts = []
+    ;   Tys == [[name('ℤ'), rw('→'), name('List'), name('ℤ'), rw('→'), rw('Type'), num(0, true)]]
+    ->  Facts = [def_signature_matches]
+    ;   Facts = [known_false(def_signature_matches)]
     ).
 
 spec_head(spec(N), Specs, N) :- memberchk(N-_, Specs).
