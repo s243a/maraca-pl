@@ -66,6 +66,7 @@ no_failures(Goal) :-
 %% ============================================================
 
 edit(none, S, S).
+edit(append_line(Line), S0, S) :- atomics_to_string([S0, "\n", Line, "\n"], S).
 
 edit(Old-New, S0, S) :-
     once(sub_string(S0, B, _, A, Old)),
@@ -1451,8 +1452,15 @@ test(shrinking_keeps_witness, [nondet]) :-
     Rt = "pub fn f(n: i64) -> i64 requires { pos 2 ≤ℤ n } ensures { result ≡ pos 1 }
           { for _ in n..=9223372036854775807 { } 0 }",
     contract_search(Rt, "", [runs(0)], R),
-    assertion(R == source_skipped(report(stats(4,1,3,0),
-        [cex(ensures_violated,[9223372036854775807],result(0))]))).
+    Witness = [cex(ensures_violated,[9223372036854775807],result(0))],
+    assertion(R == source_skipped(report(stats(4,1,3,0), Witness))),
+    contract_search(Rt, "", wrong_source, [runs(0)], Compared),
+    assertion(Compared == report(stats(5,1,4,0), Witness)).
+
+test(fits_requires_positive_width) :-
+    Rt = "pub fn f(n: i64) -> i64 requires { Fits 0 n } ensures { result ≡ n } { n }",
+    classify_input(Rt, "", wrong_source, [0], Verdict),
+    assertion(Verdict == not_in_fragment(fits_arguments)).
 
 :- end_tests(rewrite_check).
 
@@ -1585,6 +1593,31 @@ test(conflicting_signature_skips_samples) :-
     assertion(Code == 2),
     assertion(Out == "not shown: does_not_apply(t3,[def_signature_matches])\nsamples: not run (no match)\n").
 
+% These are legal syntax, but the fragment cannot resolve the declarations.
+test(unsupported_specs_declaration,
+     [forall(member(Name-Line, [
+         test_sum-"unfoldable PrefixSumsFit : ℤ → Type 0",
+         test_sum-"unfoldable pub PrefixSumsFit : ℤ → Type 0",
+         test_sum-"axiom PrefixSumsFit : ℤ → Type 0",
+         test_sum-"abbrev PrefixSumsFit : ℤ → Type 0",
+         test_sum-"axiom Fits : ℕ → ℤ → Type 0",
+         test_sum-"data Fits : Type 0 where",
+         test_fib-"unfoldable Fib : ℤ → Bool"]))]) :-
+    run_mutant('--counterexamples', Name, specs, [append_line(Line)], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not in fragment: specs_declaration\n")).
+
+test(plain_signature_conflicts_with_import) :-
+    run_mutant('--samples', test_sum, specs,
+        [append_line("Fits : ℕ → ℤ → Type 0")], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not in fragment: ambiguous_import('Fits')")).
+
+test(plain_signature) :-
+    run_mutant('--samples', test_sum, specs, ["pub PrefixSumsFit :"-"PrefixSumsFit :"], Code, Out),
+    assertion(Code == 0),
+    assertion(sub_string(Out, 0, _, _, "matched: ")).
+
 test(captured_literal_constructor) :-
     run_mutant('--samples', count_items, rt,
         ["λ total _. total"-"λ pos _. pos", "mut acc"-"mut pos",
@@ -1626,6 +1659,13 @@ test(search_out_of_fuel) :-
     run_fixture(['--counterexamples'], period_six, Code, Out),
     assertion(Code == 2),
     assertion(sub_string(Out, _, _, _, "inconclusive: not_in_fragment(loop_out_of_fuel)")).
+
+test(search_no_admitted_inputs) :-
+    run_mutant('--counterexamples', test_fib, rt,
+        ["pos 0 ≤ℤ n × n ≤ℤ pos 92"-"pos 1 ≤ℤ pos 0"], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, _, _, _, "inconclusive: requires held on none of ")),
+    assertion(\+ sub_string(Out, _, _, _, "no counterexample: ")).
 
 % The reordered conjunction has the same truth value. A clean search still
 % cannot establish T3's structural requirement on operation order.
