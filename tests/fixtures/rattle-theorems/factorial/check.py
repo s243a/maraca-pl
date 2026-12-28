@@ -10,6 +10,21 @@ CASES = ("final_suite", "checked_base", "checked_false")
 PARTS = ("BUILD.bazel", "src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt")
 
 
+def complete_verdict(result, expected):
+    # A partial check may also exit 0. Require one complete verdict.
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != 1:
+        return False
+    fields = lines[0].split(maxsplit=1)
+    if len(fields) != 2 or fields[0] != "ok":
+        return False
+    # SWI and Python can spell the same path differently on Windows.
+    try:
+        return expected.samefile(fields[1])
+    except (OSError, ValueError):
+        return False
+
+
 def check():
     files = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))["files"]
     paths = ["reference/Lib.antt", "reference/factorial.pl"]
@@ -36,8 +51,7 @@ def check():
         script = "maraca_check.pl" if name.endswith(".rt") else "antt_check.pl"
         cmd = ["swipl", str(ROOT / "scripts" / script), str(HERE / name)]
         result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
-        # A partial check may also exit 0.
-        if result.returncode or result.stdout.strip().split(maxsplit=1) != ["ok", str(HERE / name)]:
+        if not complete_verdict(result, HERE / name):
             raise SystemExit(f"Syntax check failed for {name}: {result.stdout}")
     print("14 input hashes, paired controls and 10 syntax checks passed.")
     print("No theorem checks ran. checked_false is expected to fail in Rattle.")
