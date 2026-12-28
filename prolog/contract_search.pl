@@ -124,6 +124,7 @@
     eval_contract/5,            % +Specs, +Fn, +Args, +Which, -Holds
     antt_term/2,                % +Text, -Term  (the AnTT term reader)
     specs_defs/2,               % +SpecsText, -Defs
+    specs_for_rewrite/3,        % +SpecsText, -Defs, -OperatorStatus
     specs_imports/2,            % +SpecsText, -Imports
     specs_signatures/2          % +SpecsText, -Sigs (sig(Name, TypeTokens))
 ]).
@@ -899,7 +900,11 @@ t_atom(num(I)) --> [num(I, _)], !.
 t_atom(T) --> [qname(Q)], !, { qname_term(Q, T) }.
 t_atom(n(N)) --> [name(N)], { plain_name(N) ; N == '[]' }.
 
-plain_name(N) :- \+ memberchk(N, ['≡', '∷', '+ℤ', '-ℤ', '*ℤ', '≤ℤ', 'λ', '×', '_']).
+% No operator parts or mixfix names as local binders. Otherwise the reader
+% could silently use a prelude/imported operator under a shadowing lambda.
+plain_name(N) :-
+    \+ memberchk(N, ['≡', '∷', '+ℤ', '-ℤ', '*ℤ', '≤ℤ', 'λ', '×', '_', '[]']),
+    \+ sub_atom(N, _, _, _, '◌').
 
 % Constructors a specs pattern may use, with their arity and home module.
 specs_ctor(zero, 0, 'Prim.Native.Nat').
@@ -927,6 +932,14 @@ qname_term(Q, T) :-
 specs_defs(Text, Defs) :- read_specs(Text, rewrite, Defs).
 
 read_specs(Text, Mode, Defs) :-
+    read_specs(Text, Mode, Defs, Status),
+    ( Status == ok -> true ; throw(rattle_fragment(Status)) ).
+
+% The theorem may already explain an unresolved import as unknown or
+% does_not_apply. Only the rewrite driver may defer this check until match.
+specs_for_rewrite(Text, Defs, Status) :- read_specs(Text, rewrite, Defs, Status).
+
+read_specs(Text, Mode, Defs, Status) :-
     (   antt_tokens(file, Text, Toks0), is_list(Toks0)
     ->  true
     ;   fragment_error(specs_lex)
@@ -938,7 +951,29 @@ read_specs(Text, Mode, Defs) :-
     decls_imports(Decls, Imports),
     findall(N, member(N-_, Eqs), Ns0), sort(Ns0, Ns),
     findall(N-Es, ( member(N, Ns), findall(E, member(N-E, Eqs), Es) ), Defs),
-    check_specs_names(Eqs, scope(specs(Mode), Defs, Imports)).
+    check_specs_names(Eqs, scope(specs(Mode), Defs, Imports)),
+    (   member(_-Eq, Eqs), equation_import(Eq, M, N),
+        \+ memberchk('import'(M, N), Imports)
+    ->  Status = not_in_fragment(not_imported(N))
+    ;   Status = ok
+    ).
+
+% Unlike .rt contracts, specs have no implicit operator prelude. Inspect
+% the parsed equations, including patterns and terms under lambdas. × is
+% reserved syntax, not a name. The remaining fixities are fixed above.
+equation_import(eq(Pats, _), 'std.List', '[]') :- member(nil, Pats).
+equation_import(eq(Pats, _), 'std.List', '◌∷◌') :- member(cons(_, _), Pats).
+equation_import(eq(_, Body), 'std.List', '[]') :- sub_term(n('[]'), Body).
+equation_import(eq(_, Body), M, N) :-
+    sub_term(bin(Op, _, _), Body), Op \== both,
+    ( operator_import(Op, M, N) -> true ; fragment_error(unsupported_operator(Op)) ).
+
+operator_import(plus,  'RattleIntegers.Integer', '◌+ℤ◌').
+operator_import(minus, 'RattleIntegers.Integer', '◌-ℤ◌').
+operator_import(times, 'RattleIntegers.Integer', '◌*ℤ◌').
+operator_import(le,    'RattleIntegers.Integer', '◌≤ℤ◌').
+operator_import(cons,  'std.List', '◌∷◌').
+operator_import(equiv, 'std.Path', '◌≡◌').
 
 % A `mutual` block (definitions that call each other) is read as its
 % declarations: its layout block is dropped with the others, and the
@@ -957,14 +992,18 @@ split_on_vsep([vsep|Ts], [[]|Ds]) :- !, split_on_vsep(Ts, Ds).
 split_on_vsep([T|Ts], [[T|D]|Ds]) :- split_on_vsep(Ts, [D|Ds]).
 
 read_decl([rw(from)|Toks], Eqs, Eqs) :- !, import_decl(Toks, _).
-read_decl(Decl, Eqs, Eqs) :- sig_decl(Decl, _, _), !.
+read_decl(Decl, Eqs, Eqs) :- sig_decl(Decl, N, _), !, check_local_name(N).
 read_decl([name(N)|Rest], Eqs, [N-eq(Pats, Body)|Eqs]) :-
     append(PatToks, [rw(=)|BodyToks], Rest), !,
+    check_local_name(N),
     (   phrase(pats(Pats), PatToks), phrase(t_equiv(Body), BodyToks)
     ->  true
     ;   fragment_error(specs_equation(N))
     ).
 read_decl(_, _, _) :- fragment_error(specs_declaration).
+
+check_local_name(N) :-
+    ( plain_name(N) -> true ; fragment_error(unsupported_operator(N)) ).
 
 % Skip a signature when collecting equations only if the signature reader
 % sees it too. Other declarations with a colon can introduce names as well.
@@ -1079,9 +1118,16 @@ import_decl(Toks, Imports) :-
     (   Toks = [Mod, rw(use)|NameToks],
         ( Mod = qname(M) ; Mod = name(M) ),
         phrase(import_names(Ns), NameToks)
-    ->  findall('import'(M, N), member(N, Ns), Imports)
+    ->  maplist(check_import_name, Ns),
+        findall('import'(M, N), member(N, Ns), Imports)
     ;   fragment_error(specs_import)
     ).
+
+% An unknown mixfix import could compete for operator parts. Admit only
+% the fixed spellings here and check each use against its home module.
+check_import_name('[]') :- !.
+check_import_name(N) :- operator_import(_, _, N), !.
+check_import_name(N) :- check_local_name(N).
 
 import_names([N|Ns]) --> [name(N)], ( [p(',')] -> import_names(Ns) ; { Ns = [] } ).
 

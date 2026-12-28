@@ -174,6 +174,14 @@ gets the return value as `result` in `ensures`. The search checks ghost
 imports for free fold names and requires imports for `Fits` and `pos` in
 specs equations. Rewrites keep their own import side conditions.
 
+Contracts use the fragment's fixed operator prelude. In specs equations
+and patterns, import the operators you use by their full names, including
+the circles. The checker recognizes `◌+ℤ◌`, `◌-ℤ◌`, `◌*ℤ◌` and `◌≤ℤ◌` from
+`RattleIntegers.Integer`, `◌∷◌` and `[]` from `std.List`, and `◌≡◌` from
+`std.Path`. The reserved `×` needs no import. Local operator definitions,
+operator binders, custom mixfix imports and fixity declarations are outside
+the checked fragment. An unresolved operator blocks a match and sampling.
+
 These checks use the fragment's built-in names and supported imports.
 They do not resolve arbitrary modules, type signatures or operator fixities.
 The syntax-only commands still accept well-formed text outside this fragment.

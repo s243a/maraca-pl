@@ -180,7 +180,7 @@
 :- use_module(library(assoc)).
 :- use_module(contract_search, [rt_function/2, rt_function/3, run_function/4, eval_contract/5,
                                 i64_range_option/2,
-                                antt_term/2, specs_defs/2, rt_imports/2,
+                                antt_term/2, specs_defs/2, specs_for_rewrite/3, rt_imports/2,
                                 specs_imports/2, specs_signatures/2]).
 
 %% ============================================================
@@ -212,7 +212,7 @@ error_report(E, _) :- throw(E).
 
 rewrite_check_(RtText, SpecsText, Options, Report) :-
     option_function(RtText, Options, Fn),
-    specs_defs(SpecsText, Specs),
+    specs_for_rewrite(SpecsText, Specs, Operators),
     extract_any(Fn, RtText, SpecsText, Specs, Facts0, Parts),
     option(drop_facts(Drop), Options, []),
     option(extra_facts(Extra), Options, []),
@@ -225,7 +225,9 @@ rewrite_check_(RtText, SpecsText, Options, Report) :-
     ;   Parts = window(_)
     ->  run_window_theorems(Facts, Parts, Report)
     ;   run_theorems(Facts, Parts, Report)
-    ).
+    ),
+    % Preserve the theorem's own import diagnostics on a non-match.
+    ( Report = rewrite(matched, _), Operators \== ok -> throw(rattle_fragment(Operators)) ; true ).
 
 option_function(RtText, Options, Fn) :-
     (   option(function(Name), Options)

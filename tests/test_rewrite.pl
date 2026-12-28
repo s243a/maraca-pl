@@ -1496,6 +1496,31 @@ test(equation_scope_positive) :-
     rewrite_check(Rt, Sp, [], R),
     assertion(R = rewrite(matched, _)).
 
+% A foreign +ℤ must not supply a precondition for a witness, even when
+% the implementation is wrong under the standard interpretation.
+test(foreign_operator_no_witness) :-
+    golden_rt(test_sum, Rt0), golden_specs(test_sum, Sp0),
+    edit("acc += item"-"acc -= item", Rt0, Rt),
+    edit(", ◌+ℤ◌"-"\nfrom Other.Integer use ◌+ℤ◌", Sp0, Sp),
+    contract_search(Rt, Sp, [runs(0)], Free),
+    contract_search(Rt, Sp, wrong_source, [runs(0)], Compared),
+    classify_input(Rt, Sp, wrong_source, [[1],0], V),
+    Why = not_in_fragment(not_imported('◌+ℤ◌')),
+    assertion(Free == source_skipped(Why)),
+    assertion(Compared == Why),
+    assertion(V == Why).
+
+test(unused_operator, [forall(member(Expr-Name, [
+        "x *ℤ x"-'◌*ℤ◌', "x -ℤ x"-'◌-ℤ◌', "x ≤ℤ x"-'◌≤ℤ◌', "x ≡ x"-'◌≡◌']))]) :-
+    golden_rt(test_sum, Rt), golden_specs(test_sum, Sp0),
+    string_concat("Other x = ", Expr, Line),
+    edit(append_line(Line), Sp0, Sp),
+    rewrite_check(Rt, Sp, [], R),
+    theorem_samples(Rt, Sp, [runs(0)], T),
+    contract_search(Rt, Sp, [runs(0)], S),
+    Why = not_in_fragment(not_imported(Name)),
+    assertion(R == Why), assertion(T == Why), assertion(S == source_skipped(Why)).
+
 :- end_tests(rewrite_check).
 
 %% ============================================================
@@ -1688,12 +1713,39 @@ test(duplicate_parameter_is_not_a_witness) :-
 
 test(search_missing_import, [forall(member(Fixture-Which-Edit-Name, [
         test_sum-rt-("ghost { from std.List use foldl };"-"")-"foldl",
+        test_sum-specs-(", ◌+ℤ◌"-"")-"'◌+ℤ◌'",
+        test_sum-specs-(", ◌∷◌"-"")-"◌∷◌",
+        test_sum-specs-(", []"-"")-"'[]'",
         test_sum-specs-("from Rattle.core.specs.Numbers.Int use Fits"-"")-"'Fits'",
         count_items-specs-("ℤ, pos, "- "ℤ, ")-"pos"]))]) :-
     run_mutant('--counterexamples', Fixture, Which, [Edit], Code, Out),
     assertion(Code == 2),
     format(string(Why), "inconclusive: not_in_fragment(not_imported(~s))", [Name]),
-    assertion(sub_string(Out, _, _, _, Why)).
+    assertion(sub_string(Out, _, _, _, Why)),
+    assertion(\+ sub_string(Out, _, _, _, "counterexample: ")).
+
+test(operator_scope, [forall(member(Which-Edit-Reason, [
+        specs-append_line("Other x = x *ℤ x")-"not_imported",
+        specs-append_line("Other ◌+ℤ◌ x = x +ℤ x")-"specs_equation",
+        specs-append_line("Other x = (λ ◌+ℤ◌. x +ℤ x) x")-"specs_equation",
+        specs-append_line("◌+ℤ◌ x y = x")-"unsupported_operator",
+        specs-append_line("+ℤ x y = x")-"unsupported_operator",
+        specs-append_line("from Other use ◌+Q◌")-"unsupported_operator",
+        specs-append_line("infixr 80 ◌+ℤ◌")-"specs_declaration",
+        rt-("λ total x. total +ℤ x"-"λ ◌+ℤ◌ x. ◌+ℤ◌ +ℤ x")-"antt_term"]))]) :-
+    run_mutant('--counterexamples', test_sum, Which, [Edit], Code, Out),
+    assertion(Code == 2),
+    string_concat("not in fragment: ", Reason, Prefix),
+    assertion(sub_string(Out, 0, _, _, Prefix)),
+    assertion(sub_string(Out, _, _, _, "counterexamples: not run")).
+
+test(imported_operators) :-
+    run_mutant('--counterexamples', test_sum, specs,
+        ["◌+ℤ◌"-"◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌≤ℤ◌\nfrom std.Path use ◌≡◌",
+         append_line("Other x = (x -ℤ x *ℤ x ≤ℤ x) × ((x ∷ []) ≡ (x ∷ []))")], Code, Out),
+    assertion(Code == 0),
+    assertion(sub_string(Out, 0, _, _, "matched: ")),
+    assertion(sub_string(Out, _, _, _, "no counterexample: ")).
 
 test(lambda_binders_need_no_import) :-
     run_mutant('--counterexamples', test_sum, rt,
