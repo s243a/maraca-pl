@@ -1337,9 +1337,12 @@ test_g1_mutants :-
         [], ["(pos 10 *ℤ foldr (λ item total. item +ℤ pos 10 *ℤ total) base rest)"-
              "(pos 10 *ℤ foldr (λ item total. item +ℤ pos 10 *ℤ total) x rest)"], [],
         rewrite(not_shown(does_not_apply(t3, NoFit)), [t2(_)])),
+    RenameItem = "(x ∷ rest) =\n    Fits 64 total\n    × Fits 64 (x *ℤ x)"-
+                 "(Fits ∷ rest) =\n    Fits 64 total\n    × Fits 64 (Fits *ℤ Fits)",
+    g1_expect(sum_squares, 'a partial rename leaves x unbound in the recursive call',
+        [], [RenameItem], [], not_in_fragment(unknown_name(x))),
     g1_expect(sum_squares, 'T3 does not apply when a rule binder is named Fits',
-        [], ["(x ∷ rest) =\n    Fits 64 total\n    × Fits 64 (x *ℤ x)"-
-             "(Fits ∷ rest) =\n    Fits 64 total\n    × Fits 64 (Fits *ℤ Fits)"], [],
+        [], [RenameItem, "total +ℤ x *ℤ x"-"total +ℤ Fits *ℤ Fits"], [],
         rewrite(not_shown(does_not_apply(t3, NoFit)), [t1(_)])),
     % Every operator the step uses must be imported, and -ℤ for a negative
     % literal, even in a step that subtracts nothing.
@@ -1461,6 +1464,37 @@ test(fits_requires_positive_width) :-
     Rt = "pub fn f(n: i64) -> i64 requires { Fits 0 n } ensures { result ≡ n } { n }",
     classify_input(Rt, "", wrong_source, [0], Verdict),
     assertion(Verdict == not_in_fragment(fits_arguments)).
+
+% No sampled input reaches the body of a fold over []. Both search APIs
+% and the single-input classifier must still check the lambda's scope.
+test(empty_fold_scope, [forall(member(Body-Why, [
+        "a +ℤ missing"-unknown_name(missing),
+        "specs.Absent a"-unknown_spec('Absent'),
+        "seed.now"-now_of_non_reference(seed),
+        "items.now"-now_of_non_reference(items),
+        "foldr"-not_imported(foldr)]))]) :-
+    golden_rt(test_sum, Rt0), golden_specs(test_sum, Sp),
+    edit("specs.PrefixSumsFit seed items.now"-"items.now ≡ []", Rt0, Rt1),
+    string_concat("λ a items. ", Body, Lambda),
+    edit("λ total x. total +ℤ x"-Lambda, Rt1, Rt),
+    contract_search(Rt, Sp, [runs(0)], R1),
+    contract_search(Rt, Sp, wrong_source, [runs(0)], R2),
+    classify_input(Rt, Sp, wrong_source, [[],0], V),
+    assertion(R1 == source_skipped(not_in_fragment(Why))),
+    assertion(R2 == not_in_fragment(Why)),
+    assertion(V == not_in_fragment(Why)).
+
+test(requires_cannot_read_result) :-
+    golden_rt(test_sum, Rt0), golden_specs(test_sum, Sp),
+    edit("specs.PrefixSumsFit seed items.now"-"result ≡ seed", Rt0, Rt),
+    contract_search(Rt, Sp, [runs(0)], R),
+    assertion(R == source_skipped(not_in_fragment(unknown_name(result)))).
+
+test(equation_scope_positive) :-
+    golden_rt(test_sum, Rt), golden_specs(test_sum, Sp0),
+    edit(append_line("Other foldr = (λ y. foldr) (Later foldr)\nLater x = x"), Sp0, Sp),
+    rewrite_check(Rt, Sp, [], R),
+    assertion(R = rewrite(matched, _)).
 
 :- end_tests(rewrite_check).
 
@@ -1617,6 +1651,55 @@ test(plain_signature) :-
     run_mutant('--samples', test_sum, specs, ["pub PrefixSumsFit :"-"PrefixSumsFit :"], Code, Out),
     assertion(Code == 0),
     assertion(sub_string(Out, 0, _, _, "matched: ")).
+
+% Syntax is accepted in every case. The rewrite reader must check all
+% equation bodies, even those that the function never calls.
+test(unused_equation_scope, [forall(member(Line-Why, [
+        "Other x = seed"-"unknown_name(seed)",
+        "Other x = items.now"-"now_of_non_reference(items)",
+        "Other x = specs.Absent x"-"unknown_spec('Absent')",
+        "Other y y = y"-"duplicate_binder(y)",
+        "Other x = (λ y. y) y"-"unknown_name(y)",
+        "Other x = x\nNext y = x"-"unknown_name(x)"]))]) :-
+    run_mutant('--counterexamples', test_sum, specs, [append_line(Line)], Code, Out),
+    assertion(Code == 2),
+    string_concat("not in fragment: ", Why, Prefix),
+    assertion(sub_string(Out, 0, _, _, Prefix)),
+    assertion(\+ sub_string(Out, _, _, _, "matched: ")).
+
+test(inactive_equation_scope) :-
+    run_mutant('--counterexamples', test_fib, specs,
+        ["FibSpec (negsuc _) = pos 0"-"FibSpec (negsuc _) = k"], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, 0, _, _, "not in fragment: unknown_name(k)")).
+
+test(unqualified_spec_in_requires) :-
+    run_mutant('--counterexamples', test_sum, rt,
+        ["specs.PrefixSumsFit"-"PrefixSumsFit"], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, _, _, _, "inconclusive: not_in_fragment(unknown_name('PrefixSumsFit'))")).
+
+test(duplicate_parameter_is_not_a_witness) :-
+    run_mutant('--counterexamples', test_sum, rt,
+        ["seed: i64"-"seed: i64, seed: i64"], Code, Out),
+    assertion(Code == 2),
+    assertion(sub_string(Out, _, _, _, "inconclusive: not_in_fragment(duplicate_binder(seed))")),
+    assertion(\+ sub_string(Out, _, _, _, "counterexample: ")).
+
+test(search_missing_import, [forall(member(Fixture-Which-Edit-Name, [
+        test_sum-rt-("ghost { from std.List use foldl };"-"")-"foldl",
+        test_sum-specs-("from Rattle.core.specs.Numbers.Int use Fits"-"")-"'Fits'",
+        count_items-specs-("ℤ, pos, "- "ℤ, ")-"pos"]))]) :-
+    run_mutant('--counterexamples', Fixture, Which, [Edit], Code, Out),
+    assertion(Code == 2),
+    format(string(Why), "inconclusive: not_in_fragment(not_imported(~s))", [Name]),
+    assertion(sub_string(Out, _, _, _, Why)).
+
+test(lambda_binders_need_no_import) :-
+    run_mutant('--counterexamples', test_sum, rt,
+        ["λ total x. total +ℤ x"-"λ foldr suc. foldr +ℤ suc"], Code, Out),
+    assertion(Code == 0),
+    assertion(sub_string(Out, _, _, _, "no counterexample: ")).
 
 test(captured_literal_constructor) :-
     run_mutant('--samples', count_items, rt,

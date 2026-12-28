@@ -180,10 +180,9 @@ search(RtText, SpecsText, Source, Options, Report) :-
 
 contract_search_(RtText, SpecsText, Source, Options, report(Stats, Cexs)) :-
     option_function(RtText, Options, Fn),
-    check_contract_imports(RtText, Fn),
     option(require(Required), Options, [requires, ensures]),
     check_present(Required, Fn),
-    specs_defs(SpecsText, Specs),
+    search_scope(RtText, SpecsText, Fn, Specs),
     Fn = fn(_, Params, _, _, _),
     option(runs(Runs), Options, 2000),
     option(seed(Seed), Options, 1),
@@ -242,8 +241,7 @@ classify_input(RtText, SpecsText, Source, Args, Verdict) :-
 %  As classify_input/5; Options may name the function, function(Name).
 classify_input(RtText, SpecsText, Source, Args, Options, Verdict) :-
     catch(( option_function(RtText, Options, Fn),
-            check_contract_imports(RtText, Fn),
-            specs_defs(SpecsText, Specs),
+            search_scope(RtText, SpecsText, Fn, Specs),
             classify(Specs, Fn, compare(Source), Args, Verdict) ),
           rattle_fragment(R), Verdict = R).
 
@@ -256,17 +254,20 @@ check_one(Specs, Fn, Source, Args, s(N0,H0,R0,S0,F0), s(N,H,R,S,F)) :-
     ;   Verdict = refused(_)          -> H = H0, R is R0+1, S = S0, F = F0
     ).
 
-% A contract that names foldl or foldr must import it from std.List with a
-% ghost import; without it, Rattle would read the name as unbound.
-check_contract_imports(RtText, fn(_, _, Req, Ens, _)) :-
+% Check both contracts before running any input. An empty fold can leave a
+% lambda unevaluated, and requires can exclude every input to ensures.
+search_scope(RtText, SpecsText, fn(_, Params, Req, Ens, _), Specs) :-
+    check_binders(Params),
+    read_specs(SpecsText, search, Specs),
     rt_imports(RtText, Imports),
-    forall(( member(Text, [Req, Ens]), Text \== none,
-             antt_term(Text, Term), term_names(Term, Ns),
-             member(N, [foldl, foldr]), memberchk(N, Ns) ),
-           (   memberchk('import'('std.List', N), Imports)
-           ->  true
-           ;   fragment_error(not_imported(N))
-           )).
+    Scope = scope(contract, Specs, Imports),
+    check_clause(Req, Params, Scope),
+    check_clause(Ens, [param(result, local)|Params], Scope).
+
+check_clause(none, _, _) :- !.
+check_clause(Text, Env, Scope) :-
+    antt_term(Text, Term),
+    check_term(Term, Env, Scope).
 
 %% classify(+Specs, +Fn, +Source, +Args, -Verdict)
 %  Source is skip or compare(Goal), also while shrinking a counter-example.
@@ -923,7 +924,9 @@ qname_term(Q, T) :-
 %% ============================================================
 
 %% specs_defs(+Text, -Defs): Defs = [Name-[eq(Pats, Body), ...], ...]
-specs_defs(Text, Defs) :-
+specs_defs(Text, Defs) :- read_specs(Text, rewrite, Defs).
+
+read_specs(Text, Mode, Defs) :-
     (   antt_tokens(file, Text, Toks0), is_list(Toks0)
     ->  true
     ;   fragment_error(specs_lex)
@@ -933,9 +936,9 @@ specs_defs(Text, Defs) :-
     foldl(read_decl, Decls, [], Eqs0),
     reverse(Eqs0, Eqs),
     decls_imports(Decls, Imports),
-    check_specs_names(Eqs, Imports),
     findall(N, member(N-_, Eqs), Ns0), sort(Ns0, Ns),
-    findall(N-Es, ( member(N, Ns), findall(E, member(N-E, Eqs), Es) ), Defs).
+    findall(N-Es, ( member(N, Ns), findall(E, member(N-E, Eqs), Es) ), Defs),
+    check_specs_names(Eqs, scope(specs(Mode), Defs, Imports)).
 
 % A `mutual` block (definitions that call each other) is read as its
 % declarations: its layout block is dropped with the others, and the
@@ -969,45 +972,73 @@ sig_decl(Decl, N, Ty) :-
     ( Decl = [rw(pub)|Rest] -> true ; Rest = Decl ),
     Rest = [name(N), rw(:)|Ty], Ty = [_|_], \+ memberchk(rw(=), Ty).
 
-% zero, suc, pos and negsuc, in a pattern, and zero, suc and negsuc in a body,
-% must be imported from their module: without the import, AnTT would read the
-% pattern as a binder, or the name as unbound. (pos is in the .rt prelude, so a
-% body may use it unimported, as the fold specs always have.) foldl and foldr,
-% which no prelude has, must be imported from std.List.
-check_specs_names(Eqs, Imports) :-
-    forall(( member(_-eq(_, Body), Eqs),
-             member(N, [foldl, foldr]),
-             term_names(Body, Ns), memberchk(N, Ns) ),
-           (   memberchk('import'('std.List', N), Imports)
-           ->  true
-           ;   fragment_error(not_imported(N))
-           )),
-    forall(( member(_-eq(_, Body), Eqs),
-             member(N, [true, false]),
-             term_names(Body, Ns), memberchk(N, Ns) ),
-           (   memberchk('import'('std.Bool', N), Imports)
-           ->  true
-           ;   fragment_error(not_imported(N))
-           )),
-    forall(( member(_-eq(Pats, Body), Eqs),
-             (   member(P, Pats), pat_ctor(P, C)
-             ;   specs_only_name(C), term_names(Body, Ns), memberchk(C, Ns)
-             ) ),
-           (   specs_ctor(C, _, M), memberchk('import'(M, C), Imports)
-           ->  true
-           ;   fragment_error(not_imported(C))
-           )).
+% Check every equation with its own pattern binders and the complete set
+% of definitions, including mutual calls. A signature alone has no value.
+check_specs_names(Eqs, Scope) :-
+    Scope = scope(_, _, Imports),
+    forall(member(_-eq(Pats, Body), Eqs),
+           ( forall((member(P, Pats), pat_ctor(P, C)),
+                    (specs_ctor(C, _, M), require_import(Imports, M, C))),
+             findall(param(X, local), (member(P, Pats), pat_binder(P, X)), Env),
+             check_binders(Env),
+             check_term(Body, Env, Scope) )).
 
-% The constructors in a pattern, nested ones included.
+% A single parameter list or pattern must not bind the same name twice.
+% Nested lambdas introduce new scopes and may reuse an outer name.
+check_binders([]).
+check_binders([param(X, _)|Rest]) :-
+    ( X \== '_', memberchk(param(X, _), Rest) -> fragment_error(duplicate_binder(X))
+    ; check_binders(Rest)
+    ).
+
 pat_ctor(ctor(C, _), C).
 pat_ctor(ctor(_, Args), C) :- member(A, Args), compound(A), pat_ctor(A, C).
 
-term_names(n(N), [N]) :- !.
-term_names(T, Ns) :-
-    compound(T), T \= num(_), T \= param(_), T \= spec(_), !,
-    T =.. [_|Args],
-    foldl([A, N0, N]>>(term_names(A, NA), append(N0, NA, N)), Args, [], Ns).
-term_names(_, []).
+pat_binder(var(X), X).
+pat_binder(cons(X, _), X).
+pat_binder(cons(_, X), X).
+pat_binder(ctor(_, [Arg]), X) :-
+    ( atom(Arg) -> X = Arg ; pat_binder(Arg, X) ).
+
+% The first binding wins, as in eval_antt. A lambda can hide a parameter,
+% so look up the nearest binding before testing whether p.now is a slice.
+check_term(num(_), _, _).
+check_term(n(N), Env, Scope) :-
+    ( memberchk(param(N, _), Env) -> true ; check_free_name(N, Scope) ).
+check_term(param(P), Env, _) :-
+    (   memberchk(param(P, T), Env), T = slice(_)
+    ->  true
+    ;   fragment_error(now_of_non_reference(P))
+    ).
+check_term(spec(N), _, scope(_, Defs, _)) :-
+    ( memberchk(N-_, Defs) -> true ; fragment_error(unknown_spec(N)) ).
+check_term(lam(X, B), Env, Scope) :- check_term(B, [param(X, local)|Env], Scope).
+check_term(app(F, A), Env, Scope) :- check_term(F, Env, Scope), check_term(A, Env, Scope).
+check_term(bin(_, L, R), Env, Scope) :- check_term(L, Env, Scope), check_term(R, Env, Scope).
+
+% Only specs.Name can cross from the specs file into a contract.
+check_free_name(N, scope(contract, _, Imports)) :-
+    (   specs_only_name(N) -> fragment_error(not_in_prelude(N))
+    ;   memberchk(N, [foldl, foldr]), Imports \== unavailable -> require_import(Imports, 'std.List', N)
+    ;   builtin(N, _) -> true
+    ;   fragment_error(unknown_name(N))
+    ).
+check_free_name(N, scope(specs(Mode), Defs, Imports)) :-
+    (   memberchk(N-_, Defs)
+    ->  ( builtin(N, _) -> fragment_error(ambiguous_name(N)) ; true )
+    ;   memberchk(N, [foldl, foldr]) -> require_import(Imports, 'std.List', N)
+    ;   memberchk(N, [true, false]) -> require_import(Imports, 'std.Bool', N)
+    ;   specs_only_name(N) -> specs_ctor(N, _, M), require_import(Imports, M, N)
+    % The rewrite rules keep their own three-valued import obligations.
+    % Search must resolve these names before using the builtins.
+    ;   N == 'Fits', Mode == search -> require_import(Imports, 'Rattle.core.specs.Numbers.Int', N)
+    ;   N == pos, Mode == search -> require_import(Imports, 'RattleIntegers.Integer', N)
+    ;   builtin(N, _) -> true
+    ;   fragment_error(unknown_name(N))
+    ).
+
+require_import(Imports, Module, N) :-
+    ( memberchk('import'(Module, N), Imports) -> true ; fragment_error(not_imported(N)) ).
 
 %% specs_imports(+Text, -Imports): every `from M use N, ...` line as
 %  import(M, N). A line of another form, or a name imported from two
@@ -1088,16 +1119,14 @@ pat_name('_') --> [rw('_')].
 %  Which is requires or ensures(Result). A missing contract holds.
 %  Holds is true or false.
 eval_contract(Specs, fn(_, Params, Req, Ens, _), Args, Which, Holds) :-
-    (   Which == requires -> Text = Req, Extra = []
-    ;   Which = ensures(Result) -> Text = Ens, Extra = [result=Result]
+    (   Which == requires -> Text = Req, Extra = [], Bound = Params
+    ;   Which = ensures(Result) -> Text = Ens, Extra = [result=Result], Bound = [param(result, local)|Params]
     ),
     (   Text == none
     ->  Holds = true
     ;   antt_term(Text, Term),
-        (   specs_only_name(N), term_names(Term, Ns), memberchk(N, Ns)
-        ->  fragment_error(not_in_prelude(N))
-        ;   true
-        ),
+        % This low-level API has no .rt imports. Search checks those up front.
+        check_term(Term, Bound, scope(contract, Specs, unavailable)),
         findall(P=A, nth1_pair(Params, Args, P, _, A), ParamEnv),
         findall(P=A, nth1_pair(Params, Args, P, slice(_), A), NowEnv),
         append([Extra, ParamEnv, [now(NowEnv)]], Env),

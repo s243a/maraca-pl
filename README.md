@@ -160,6 +160,24 @@ The Prolog API `contract_search(Rt, Specs, Options, source_skipped(Report))`
 in `prolog/contract_search.pl` runs the search alone. The existing
 `contract_search/5` also compares with a supplied source predicate.
 
+### Names in the checked fragment
+
+The rewrite reader and contract search check names in every specs equation,
+including unused equations. Each equation sees its own pattern variables and
+the file's definitions, including mutual calls. Lambda binders are local to
+the body. A bound name such as `foldr` needs no import.
+
+Before sampling, the search checks both contracts, even inside a lambda
+that an empty fold would skip. A contract refers to a definition as
+`specs.Name`, can read `p.now` only for an unshadowed slice parameter, and
+gets the return value as `result` in `ensures`. The search checks ghost
+imports for free fold names and requires imports for `Fits` and `pos` in
+specs equations. Rewrites keep their own import side conditions.
+
+These checks use the fragment's built-in names and supported imports.
+They do not resolve arbitrary modules, type signatures or operator fixities.
+The syntax-only commands still accept well-formed text outside this fragment.
+
 From Prolog, `rewrite_check/4` and `theorem_samples/4` in
 `prolog/rewrite_check.pl`, on top of the Rattle and AnTT readers in
 `prolog/contract_search.pl`. The design, the theorems and their side
@@ -283,10 +301,9 @@ sparse checkout of Rattle at the pin.
 
 ## Later
 
-Proofs are out of scope for now; the rewrite checks above are a step toward
-them, not a proof. Ideas for later: check that a contract names
-only what is in scope, which would also let AnTT's operators be resolved; then
-macro expansion, once generated code calls macros.
+The rewrite rules still need proofs. Work beyond the current fragment
+includes general name resolution, AnTT operator resolution and macro
+expansion once generated code calls macros.
 
 ## License
 
