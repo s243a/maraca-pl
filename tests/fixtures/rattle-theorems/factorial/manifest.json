@@ -1,0 +1,120 @@
+{
+  "format": "maraca-pl/fixture-evidence/v1",
+  "archive": {
+    "name": "Factorial-lemmas-6ee4151ec.zip",
+    "sha256": "47aa709c789ea00628f88ed82b2661fcb45613ebca80810fb6ab08da709e5ee0",
+    "manifest_sha256": "c0e6b4ebf38f404867093efaf7c2faec3cb454e08585bbae191f8ae472495a34",
+    "receipt_sha256": "dc22ec2b2d8f08233ed31775f5241749930c999db6e7b5d094fa01b62354fd27"
+  },
+  "unifyweaver": {
+    "repo": "https://github.com/s243a/UnifyWeaver",
+    "commit": "6ee4151ecdf88a70c4b4d40949cc6c3c9b891b12",
+    "maraca_pin": "be212771914a232ea6ddd5fb3f855a9f14e2af3b",
+    "fixture": "tests/test_rattle_target.pl",
+    "lines": [
+      559,
+      560
+    ],
+    "predicate": "factorial/2",
+    "options": "[rattle_form(plain)]",
+    "corpus_sha256": "dfeb21429ca3d862a38219756906653007d0b94e77af6319bccc4badc9a9b6c6"
+  },
+  "toolchain": {
+    "name": "rattle-toolchain",
+    "version": "0.2.0",
+    "unofficial": true,
+    "upstream": "https://github.com/anthropics/rattle",
+    "upstream_commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "bazel": "9.3.1",
+    "platform": "linux-x86_64",
+    "compiler_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+    "bazel_sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+    "module_lock_sha256": "d27c0baad0207070a6e24a86d7eca7ea514d02cc7938c37bd2981ca037b10665"
+  },
+  "maraca_cross_check": {
+    "revision": "be212771914a232ea6ddd5fb3f855a9f14e2af3b",
+    "also_tested": "ac328d197ed07c31fd5b3a15d6a84172de5da83e",
+    "swi": "SWI-Prolog version 9.2.9 for x86_64-linux",
+    "receipt_sha256": "bc0d17218f94fe076e1fbbc19cd9d9be5c91779abd569b384654d998ca37a183"
+  },
+  "files": {
+    "reference/Lib.antt": "51b01b7b0d0a0e38e6712b6450954fcafca4033636e54c99a386045d394f1e96",
+    "reference/factorial.pl": "935b98787ec5cc0d92d34f679954319960383aefc0f1c08b4b4e4d67270be9bd",
+    "final_suite/BUILD.bazel": "f1828a4a1ed0c913584795574b096c476665a7814732fa5a8130975ad912c7da",
+    "final_suite/src/lib.rt": "33386ee5a6f8d955cd78095add5a2aff4491119f03f1d84b040bf75153750c57",
+    "final_suite/specs/Lib.antt": "ef2ec69ea3389b84018711adef321dcbb0e7b5823c813e841ef9358d575d7298",
+    "final_suite/proofs/Lib.antt": "044024e3128e5268f3765098dd25452ac6bbbb7266c9c95e062445658834a0d7",
+    "checked_base/BUILD.bazel": "f1828a4a1ed0c913584795574b096c476665a7814732fa5a8130975ad912c7da",
+    "checked_base/src/lib.rt": "33386ee5a6f8d955cd78095add5a2aff4491119f03f1d84b040bf75153750c57",
+    "checked_base/specs/Lib.antt": "fe8f2dfbda52d5c2afab7466f6380d82307382b0cd47ef33bc9502a78daebbc6",
+    "checked_base/proofs/Lib.antt": "1f308fcb8ba2ca6d3eb20f27e8b11de7c5d6d23411770a8f62c5ac6b32901e6c",
+    "checked_false/BUILD.bazel": "f1828a4a1ed0c913584795574b096c476665a7814732fa5a8130975ad912c7da",
+    "checked_false/src/lib.rt": "33386ee5a6f8d955cd78095add5a2aff4491119f03f1d84b040bf75153750c57",
+    "checked_false/specs/Lib.antt": "fe8f2dfbda52d5c2afab7466f6380d82307382b0cd47ef33bc9502a78daebbc6",
+    "checked_false/proofs/Lib.antt": "cf94fe5ff6a062bde74d0e2d925ee5414225fa29665be305f24ac19f11ec1a6e"
+  },
+  "runs": {
+    "final_suite": {
+      "target": "//final_suite:factorial",
+      "code": {
+        "exit": 0,
+        "archive_path": "logs/final_suite.code.log",
+        "sha256": "fd365104fb7543bc05e8a3e419748ff4b94e9e229b13b004f69b7d4fda17dc08"
+      },
+      "theorem": {
+        "exit": 0,
+        "archive_path": "logs/final_suite.theorem.log",
+        "sha256": "953a84ebb891f88cf2bd4af28814a3cae6d6c7277031499307a9d4cb9f9f5270",
+        "lines": {
+          "19": "[18 / 22] [Prepa] Checking the theorem of //final_suite:factorial",
+          "23": "Target //final_suite:factorial up-to-date:",
+          "40": "INFO: Build completed successfully, 5 total actions",
+          "63": "\tExit status: 0"
+        },
+        "reported_output_sha256": "603702c029f9c95a90a5071a0d054ab268f9815fae3af8c97978ca2679c90488"
+      }
+    },
+    "checked_base": {
+      "target": "//checked_base:factorial",
+      "code": {
+        "exit": 0,
+        "archive_path": "logs/checked_base.code.log",
+        "sha256": "02c6d19f3fade21595a108ea4b2837f959dbdd6289ad3afe9b405850c573832e"
+      },
+      "theorem": {
+        "exit": 0,
+        "archive_path": "logs/checked_base.theorem.log",
+        "sha256": "a9f56ac8b273686837cc2a0e34ed4823869734d9e501afeb803f19a3c53ab0ae",
+        "lines": {
+          "21": "[20 / 22] Checking the theorem of //checked_base:factorial; 0s processwrapper-sandbox",
+          "24": "Target //checked_base:factorial up-to-date:",
+          "41": "INFO: Build completed successfully, 5 total actions",
+          "64": "\tExit status: 0"
+        },
+        "reported_output_sha256": "9cd695fcf99a42ca216e168f68709c37cdec689e03b00a5fa0c78acf8a809b96"
+      }
+    },
+    "checked_false": {
+      "target": "//checked_false:factorial",
+      "code": {
+        "exit": 0,
+        "archive_path": "logs/checked_false.code.log",
+        "sha256": "6bc3b62b47265c67fd5d514e0c0c5796f05f49c79b2f05a4ab5f612ec6e18245"
+      },
+      "theorem": {
+        "exit": 1,
+        "archive_path": "logs/checked_false.theorem.log",
+        "sha256": "a24db054b324b1328898bd2928318499cc7c9eb0ad663b9e69bfa80887e118d3",
+        "lines": {
+          "19": "[19 / 22] Checking the theorem of //checked_false:factorial; 0s processwrapper-sandbox",
+          "29": "error: expected type `FactorialSpec (pos 0) ≡ pos 2`, but this has type `FactorialSpec (pos 0) ≡ pos 1`",
+          "30": " --> checked_false/proofs/Lib.antt:6:14",
+          "32": "6 | check_base = base",
+          "34": "      `FactorialSpec` (of `Rattle.factorial.specs`) does not unfold here: if that is in the way, use a lemma about it, or unfold `K`, if the library has a list `pub unfolding K = …` for it (this module may not unfold it by name: not marked `unfoldable`)",
+          "41": "ERROR: Build did NOT complete successfully",
+          "65": "\tExit status: 1"
+        }
+      }
+    }
+  }
+}

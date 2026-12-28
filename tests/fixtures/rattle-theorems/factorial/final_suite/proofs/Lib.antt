@@ -1,0 +1,22 @@
+from Rattle.factorial.specs use FactorialSpec, base, successor, positive, monotone, fits20, exceeds21
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from RattleIntegers.Integer use pos, ◌*ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
+from std.Path use ◌≡◌
+
+pub check_base : FactorialSpec (pos 0) ≡ pos 1
+check_base = base
+
+pub check_successor : (k : ℕ) → FactorialSpec (pos (suc k)) ≡ pos (suc k) *ℤ FactorialSpec (pos k)
+check_successor k = successor k
+
+pub check_positive : (k : ℕ) → pos 0 <ℤ FactorialSpec (pos k)
+check_positive k = positive k
+
+pub check_monotone : (a b : ℕ) → a ≤ b → FactorialSpec (pos a) ≤ℤ FactorialSpec (pos b)
+check_monotone a b h = monotone a b h
+
+pub check_fits20 : FactorialSpec (pos 20) ≤ℤ pos 9223372036854775807
+check_fits20 = fits20
+
+pub check_exceeds21 : pos 9223372036854775807 <ℤ FactorialSpec (pos 21)
+check_exceeds21 = exceeds21
