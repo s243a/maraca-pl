@@ -1,0 +1,6 @@
+from Rattle.factorial.specs use FactorialSpec, base
+from RattleIntegers.Integer use pos
+from std.Path use ◌≡◌
+
+pub check_base : FactorialSpec (pos 0) ≡ pos 2
+check_base = base

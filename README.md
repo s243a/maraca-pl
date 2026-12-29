@@ -309,6 +309,12 @@ sparse checkout of Rattle at the pin.
 
 ## Later
 
+The [Rattle theorem import proposal](docs/rattle-theorem-imports.md)
+describes how a future checker could use a verified statement. Its
+[factorial fixtures](tests/fixtures/rattle-theorems/factorial/README.md)
+include six pure lemmas and a false claim that parses but fails theorem
+checking. No rewrite rule currently imports these lemmas.
+
 The rewrite rules still need proofs. Work beyond the current fragment
 includes general name resolution, AnTT operator resolution and macro
 expansion once generated code calls macros.

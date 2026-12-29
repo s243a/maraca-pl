@@ -1,0 +1,15 @@
+# Keep the 14 archived inputs byte-for-byte on checkout and add.
+checked_base/BUILD.bazel -text
+checked_base/proofs/Lib.antt -text
+checked_base/specs/Lib.antt -text
+checked_base/src/lib.rt -text
+checked_false/BUILD.bazel -text
+checked_false/proofs/Lib.antt -text
+checked_false/specs/Lib.antt -text
+checked_false/src/lib.rt -text
+final_suite/BUILD.bazel -text
+final_suite/proofs/Lib.antt -text
+final_suite/specs/Lib.antt -text
+final_suite/src/lib.rt -text
+reference/Lib.antt -text
+reference/factorial.pl -text
