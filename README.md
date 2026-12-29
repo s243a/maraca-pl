@@ -34,6 +34,11 @@ SWI-Prolog runs, so a generator change can be checked on a laptop and in CI.
 Names, types, borrows and proofs still need a Rattle build; maraca-pl is the
 cheap first check, not a replacement.
 
+For optional native builds, community binary packages, and the browser AnTT
+checker (with their resource and trust limits), see the
+[tooling guide](docs/rattle-antt-tooling.md). These tools are not required by
+Maraca-PL.
+
 It is a port, not a guess. Rattle's grammar is written as a spec
 (`rattle/compiler/syntax/specs/Grammar.antt` and the files it uses), and
 Rattle's parser is proved to agree with it. That spec reads its input left to
