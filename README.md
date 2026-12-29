@@ -307,6 +307,18 @@ crashed fails them, and they count files that were not fully checked apart
 from accepted ones. CI runs the unit tests and both corpus checks, against a
 sparse checkout of Rattle at the pin.
 
+## Inspect a theorem candidate
+
+The [opt-in inspector](docs/ground-inspector.md) lists the typed candidate
+and missing evidence for a single closed export. The archived package
+cannot authorize an application. The separate replay tests use synthetic
+trust data.
+
+```sh
+swipl scripts/inspect_theorem.pl tests/fixtures/rattle-theorems/factorial/final_suite Rattle.factorial.specs.base
+swipl -g run_tests -t halt tests/test_ground_theorems.pl
+```
+
 ## Later
 
 The [Rattle theorem import proposal](docs/rattle-theorem-imports.md)

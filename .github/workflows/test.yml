@@ -17,6 +17,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y swi-prolog
       - name: Unit tests
         run: swipl -g run_tests -t halt tests/test_maraca.pl
+      - name: Ground theorem checks
+        run: swipl -g run_tests -t halt tests/test_ground_theorems.pl
       - name: Rewrite checks
         run: swipl -g run_tests -t halt tests/test_rewrite.pl
 
