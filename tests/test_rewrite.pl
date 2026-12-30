@@ -1460,6 +1460,86 @@ test(shrinking_keeps_witness, [nondet]) :-
     contract_search(Rt, "", wrong_source, [runs(0)], Compared),
     assertion(Compared == report(stats(5,1,4,0), Witness)).
 
+% Concrete sum-of-squares controls independently pin evaluation order and
+% the bounded classifier. The native proof lane requires separate square
+% and accumulator bounds; the interpreter must not collapse them into a
+% final-fit check. These exact i64 points are not guaranteed by random runs.
+% This source comparator uses unbounded Prolog integers, NOT run_function.
+square_math([Items, Seed], Result) :- foldl(square_math_step, Items, Seed, Result).
+square_math_step(Item, Acc, Result) :- Result is Acc + Item * Item.
+
+square_case([], -9223372036854775808, returned(-9223372036854775808), held(ok)).
+square_case([0], 9223372036854775807, returned(9223372036854775807), held(ok)).
+square_case([2,3], 7, returned(20), held(ok)).
+square_case([-3,2,5], -12, returned(26), held(ok)).
+square_case([3037000499], 0, returned(9223372030926249001), held(ok)).
+square_case([-3037000499], 0, returned(9223372030926249001), held(ok)).
+square_case([3037000500], -9223372036854775808, panic(overflow(mul)), refused(panics)).
+square_case([-3037000500], -9223372036854775808, panic(overflow(mul)), refused(panics)).
+square_case([3037000500], 0, panic(overflow(mul)), refused(panics)).
+square_case([-9223372036854775808], 0, panic(overflow(mul)), refused(panics)).
+square_case([9223372036854775807], 0, panic(overflow(mul)), refused(panics)).
+square_case([1], 9223372036854775807, panic(overflow(add)), refused(panics)).
+square_case([0,1,1], 9223372036854775806, panic(overflow(add)), refused(panics)).
+square_case([3037000499,1,0], -1, returned(9223372030926249001), held(ok)).
+square_case([3037000499], 5928526806, returned(9223372036854775807), held(ok)).
+square_case([3037000499], 5928526807, panic(overflow(add)), refused(panics)).
+square_case([3037000500], 9223372036854775807, panic(overflow(mul)), refused(panics)).
+square_case([1,3037000500], -9223372036854775808, panic(overflow(mul)), refused(panics)).
+
+test(sum_squares_i64_boundaries, [forall(square_case(Items, Seed, Expected, Want)), nondet]) :-
+    golden_rt(sum_squares, Rt), golden_specs(sum_squares, Sp),
+    rt_function(Rt, Fn),
+    run_function(Fn, [Items,Seed], [], Actual),
+    assertion(Actual == Expected),
+    classify_input(Rt, Sp, square_math, [Items,Seed], Verdict),
+    assertion(Verdict == Want).
+
+test(sum_squares_weakened_square, [forall(member(Item, [3037000500,-3037000500])), nondet]) :-
+    golden_rt(sum_squares, Rt), golden_specs(sum_squares, Sp0),
+    edit("\n    × Fits 64 (x *ℤ x)"-"", Sp0, Sp),
+    assertion(Sp \== Sp0),
+    Args = [[Item],-9223372036854775808],
+    square_math(Args, FitFinal), assertion(FitFinal == 145474192),
+    classify_input(Rt, Sp, square_math, Args, V),
+    assertion(V == held(cex(panic_under_requires,overflow(mul)))),
+    % The unchanged accumulator bound still refuses an overflowing add.
+    classify_input(Rt, Sp, square_math, [[1],9223372036854775807], Add),
+    assertion(Add == refused(panics)),
+    % Nor does dropping the square bound admit an overflowing final sum.
+    classify_input(Rt, Sp, square_math, [[Item],0], Final),
+    assertion(Final == refused(panics)).
+
+test(sum_squares_weakened_final_accumulator, [nondet]) :-
+    golden_rt(sum_squares, Rt), golden_specs(sum_squares, Sp0),
+    edit("total [] = Fits 64 total"-"total [] = Fits 65 total", Sp0, Sp),
+    assertion(Sp \== Sp0),
+    classify_input(Rt, Sp, square_math, [[1],9223372036854775807], V),
+    assertion(V == held(cex(panic_under_requires,overflow(add)))),
+    % The square bound still excludes the final-fit-but-square-overflow case.
+    classify_input(Rt, Sp, square_math, [[3037000500],-9223372036854775808], Square),
+    assertion(Square == refused(panics)).
+
+test(sum_squares_stronger_guard, [nondet]) :-
+    golden_rt(sum_squares, Rt), golden_specs(sum_squares, Sp0),
+    edit("Fits 64 (x *ℤ x)"-"Fits 32 (x *ℤ x)", Sp0, Sp),
+    assertion(Sp \== Sp0),
+    classify_input(Rt, Sp, square_math, [[46340],0], Fit),
+    assertion(Fit == held(ok)),
+    classify_input(Rt, Sp, square_math, [[46341],0], Stronger),
+    assertion(Stronger == refused(stronger)).
+
+test(sum_squares_extended_specs_unknown) :-
+    golden_rt(sum_squares, Rt), golden_specs(sum_squares, Sp0),
+    % This is the first extra declaration from the corrected native adapter.
+    % It does not belong to the standalone bounded specs fragment. Even a
+    % safe concrete input must remain unknown rather than become evidence.
+    edit(append_line("abbrev pub op : ℤ → ℤ → ℤ\nop a x = a +ℤ x *ℤ x"), Sp0, Sp),
+    classify_input(Rt, Sp, square_math, [[2,3],7], V),
+    assertion(V == not_in_fragment(specs_declaration)),
+    contract_search(Rt, Sp, [runs(0)], Report),
+    assertion(Report == source_skipped(not_in_fragment(specs_declaration))).
+
 test(fits_requires_positive_width) :-
     Rt = "pub fn f(n: i64) -> i64 requires { Fits 0 n } ensures { result ≡ n } { n }",
     classify_input(Rt, "", wrong_source, [0], Verdict),
