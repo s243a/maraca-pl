@@ -1,0 +1,5 @@
+src/Model.antt: 3 declaration(s) admitted, 0 rejected, 0 with holes
+src/Consumer.antt: 2 declaration(s) admitted, 0 rejected, 0 with holes
+src/Lib.antt: 0 declaration(s) admitted, 0 rejected, 0 with holes
+antt-project.json: library `uwfactorial`: 3 module(s), 5 declaration(s) admitted, 0 not, with 7 module(s) of its dependencies (7 elaborated)
+antt-project.json: 1 library checked together: 3 module(s), 5 declaration(s) admitted, 0 not, in 1.25 s

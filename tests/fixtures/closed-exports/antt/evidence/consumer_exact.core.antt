@@ -1,0 +1,14 @@
+symbol "uwfactorial.Consumer.@{base_again}" ≤ ⊤
+
+"uwfactorial.Consumer.base_again.@unfolding" : "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero") ("std.Nat.suc" "std.Nat.zero")
+"uwfactorial.Consumer.base_again.@unfolding" = "uwfactorial.Model.factorial_base"
+
+sealed "uwfactorial.Consumer.base_again" : Sub ("std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero") ("std.Nat.suc" "std.Nat.zero")) [Υ "uwfactorial.Consumer.@{base_again}" ↦ "uwfactorial.Consumer.base_again.@unfolding"]
+
+symbol "uwfactorial.Consumer.@{suc_again}" ≤ ⊤
+
+"uwfactorial.Consumer.suc_again.@unfolding" : (n : "std.Nat.ℕ") → "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" ("std.Nat.suc" n)) ("std.Nat.◌*◌" ("std.Nat.suc" n) ("uwfactorial.Model.factorial" n))
+"uwfactorial.Consumer.suc_again.@unfolding" = λ n. "uwfactorial.Model.factorial_suc" n
+
+sealed "uwfactorial.Consumer.suc_again" : Sub ((n : "std.Nat.ℕ") → "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" ("std.Nat.suc" n)) ("std.Nat.◌*◌" ("std.Nat.suc" n) ("uwfactorial.Model.factorial" n))) [Υ "uwfactorial.Consumer.@{suc_again}" ↦ "uwfactorial.Consumer.suc_again.@unfolding"]
+

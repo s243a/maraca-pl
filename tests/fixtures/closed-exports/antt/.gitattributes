@@ -1,0 +1,3 @@
+* -text
+# The exact printed core outputs contain trailing blank lines.
+evidence/*_exact.core.antt whitespace=-blank-at-eof
