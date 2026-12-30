@@ -1540,6 +1540,113 @@ test(sum_squares_extended_specs_unknown) :-
     contract_search(Rt, Sp, [runs(0)], Report),
     assertion(Report == source_skipped(not_in_fragment(specs_declaration))).
 
+% Explicit concrete inputs must belong to the declared Rattle parameter
+% domain, even when multiplying by zero would hide an impossible input.
+product_math([Items, Seed], Result) :- foldl(product_math_step, Items, Seed, Result).
+product_math_step(Item, Acc, Result) :- Result is Acc * Item.
+
+invalid_product_input([[9223372036854775808],0], input_type(items,slice(i64))).
+invalid_product_input([[-9223372036854775809],0], input_type(items,slice(i64))).
+invalid_product_input([[0,9223372036854775808],1], input_type(items,slice(i64))).
+invalid_product_input([[1.0],0], input_type(items,slice(i64))).
+invalid_product_input([[true],0], input_type(items,slice(i64))).
+invalid_product_input([[[]],0], input_type(items,slice(i64))).
+invalid_product_input([[1|tail],0], input_type(items,slice(i64))).
+invalid_product_input([1,0], input_type(items,slice(i64))).
+invalid_product_input([[1,_],0], input_type(items,slice(i64))).
+invalid_product_input([[],9223372036854775808], input_type(seed,i64)).
+invalid_product_input([[],-9223372036854775809], input_type(seed,i64)).
+invalid_product_input([[0],9223372036854775808], input_type(seed,i64)).
+invalid_product_input([[],1.0], input_type(seed,i64)).
+invalid_product_input([[],false], input_type(seed,i64)).
+invalid_product_input([[],_], input_type(seed,i64)).
+invalid_product_input([], input_arity(2,0)).
+invalid_product_input([[0]], input_arity(2,1)).
+invalid_product_input([[0],0,0], input_arity(2,3)).
+invalid_product_input(not_a_list, input_arguments).
+invalid_product_input([[0],0|tail], input_arguments).
+invalid_product_input(_, input_arguments).
+
+test(product_invalid_inputs, [forall(invalid_product_input(Args,Why)), nondet]) :-
+    golden_rt(mul_fold, Rt), golden_specs(mul_fold, Sp),
+    Expected = not_in_fragment(Why),
+    classify_input(Rt, Sp, product_math, Args, Verdict),
+    assertion(Verdict == Expected),
+    rt_function(Rt, Fn),
+    specs_defs(Sp, Specs),
+    % The exported lower-level entry points throw the same fragment refusal;
+    % neither unchecked input nor a contract truth value may escape.
+    catch((run_function(Fn, Args, [], Out), Run = outcome(Out)),
+          rattle_fragment(Run), true),
+    assertion(Run == Expected),
+    forall(member(Which, [requires, ensures(0)]),
+           ( catch((eval_contract(Specs, Fn, Args, Which, H), Eval = holds(H)),
+                   rattle_fragment(Eval), true),
+             assertion(Eval == Expected) )).
+
+% A malformed caller value is refused even if the body ignores it and
+% both contracts are absent, before calling the independent source.
+source_called(_, 0) :- nb_setval(product_source_called, true).
+
+test(unused_invalid_input_does_not_run_source,
+     [setup(nb_setval(product_source_called,false)),
+      cleanup(nb_delete(product_source_called)), nondet]) :-
+    Rt = "pub fn f(n: i64) -> i64 { 0 }",
+    classify_input(Rt, "", source_called, [9223372036854775808], Verdict),
+    assertion(Verdict == not_in_fragment(input_type(n,i64))),
+    nb_getval(product_source_called, Before), assertion(Before == false),
+    classify_input(Rt, "", source_called, [9223372036854775807], Valid),
+    assertion(Valid == held(ok)),
+    nb_getval(product_source_called, After), assertion(After == true),
+    rt_function(Rt, Fn),
+    catch((eval_contract([], Fn, [9223372036854775808], requires, H), Eval = holds(H)),
+          rattle_fragment(Eval), true),
+    assertion(Eval == not_in_fragment(input_type(n,i64))).
+
+test(product_cyclic_input, [nondet]) :-
+    golden_rt(mul_fold, Rt), golden_specs(mul_fold, Sp),
+    Items = [0|Items],
+    classify_input(Rt, Sp, product_math, [Items,0], Verdict),
+    assertion(Verdict == not_in_fragment(input_type(items,slice(i64)))).
+
+% Legal i64 values outside i32 remain legal. Distinguish invalid inputs from
+% actual intermediate overflow and the mathematically fitting final product.
+product_domain_case([], -9223372036854775808, returned(-9223372036854775808), held(ok)).
+product_domain_case([], 9223372036854775807, returned(9223372036854775807), held(ok)).
+product_domain_case([-9223372036854775808],0,returned(0),held(ok)).
+product_domain_case([9223372036854775807],0,returned(0),held(ok)).
+product_domain_case([2147483648],1,returned(2147483648),held(ok)).
+product_domain_case([-2147483649],1,returned(-2147483649),held(ok)).
+product_domain_case([1],-9223372036854775808,returned(-9223372036854775808),held(ok)).
+product_domain_case([-1],-9223372036854775808,panic(overflow(mul)),refused(panics)).
+product_domain_case([-1],9223372036854775807,returned(-9223372036854775807),held(ok)).
+product_domain_case([2,0],4611686018427387904,panic(overflow(mul)),refused(panics)).
+product_domain_case([0,2],4611686018427387904,returned(0),held(ok)).
+
+test(product_valid_inputs, [forall(product_domain_case(Items,Seed,Expected,Want)), nondet]) :-
+    golden_rt(mul_fold, Rt), golden_specs(mul_fold, Sp),
+    rt_function(Rt, Fn),
+    run_function(Fn, [Items,Seed], [], Actual),
+    assertion(Actual == Expected),
+    classify_input(Rt, Sp, product_math, [Items,Seed], Verdict),
+    assertion(Verdict == Want).
+
+test(product_valid_intermediate_overflow_under_weaker_requires, [nondet]) :-
+    golden_rt(mul_fold, Rt), golden_specs(mul_fold, Sp0),
+    edit("Fits 64 total × PrefixProductsFit"-"PrefixProductsFit", Sp0, Sp),
+    Args = [[2,0],4611686018427387904],
+    product_math(Args, 0),
+    classify_input(Rt, Sp, product_math, Args, Verdict),
+    assertion(Verdict == held(cex(panic_under_requires,overflow(mul)))).
+
+test(product_i32_guard_is_not_input_type, [nondet]) :-
+    golden_rt(mul_fold, Rt), golden_specs(mul_fold, Sp0),
+    edit("total [] = Fits 64 total"-"total [] = Fits 32 total", Sp0, Sp),
+    classify_input(Rt, Sp, product_math, [[2147483647],1], Fits),
+    classify_input(Rt, Sp, product_math, [[2147483648],1], TooLarge),
+    assertion(Fits == held(ok)),
+    assertion(TooLarge == refused(stronger)).
+
 test(fits_requires_positive_width) :-
     Rt = "pub fn f(n: i64) -> i64 requires { Fits 0 n } ensures { result ≡ n } { n }",
     classify_input(Rt, "", wrong_source, [0], Verdict),

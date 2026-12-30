@@ -234,7 +234,8 @@ check_present(Required, fn(_, _, Req, Ens, _)) :-
 %% classify_input(+RtText, +SpecsText, :Source, +Args, -Verdict)
 %  The verdict for one input: held(ok), held(cex(Kind, Detail)),
 %  refused(stronger), refused(panics), refused(no_result), or
-%  not_in_fragment(What).
+%  not_in_fragment(What). Args must be a proper list with the declared
+%  arity and concrete values in each parameter's i64 or &[i64] domain.
 classify_input(RtText, SpecsText, Source, Args, Verdict) :-
     classify_input(RtText, SpecsText, Source, Args, [], Verdict).
 
@@ -676,6 +677,7 @@ ws1 --> [C], { code_type(C, space) }, ws.
 %% run_function(+Fn, +Args, +Env0, -Outcome): returned(Int), panic(Why), or
 %  no_result(Steps) when its loops take more than Steps iterations.
 run_function(fn(_, Params, _, _, Body), Args, Env0, Outcome) :-
+    check_arguments(Params, Args),
     bind_params(Params, Args, Env0, Env),
     loop_fuel(Fuel),
     b_setval(rattle_loop_fuel, Fuel),
@@ -692,6 +694,24 @@ loop_fuel(1000).
 use_loop_fuel :-
     b_getval(rattle_loop_fuel, F0),
     (   F0 =< 0 -> throw(rattle_out_of_fuel) ; F is F0 - 1, b_setval(rattle_loop_fuel, F) ).
+
+% Check the entire input domain before evaluating the body or contracts.
+% A Prolog integer can fit an intermediate product (e.g. 0 * x) even when x
+% is not an i64. That is a malformed invocation, not a Rattle counterexample
+% or a valid input refused by requires. Do not bind variables to make it fit.
+check_arguments(Params, Args) :-
+    ( is_list(Args) -> true ; fragment_error(input_arguments) ),
+    length(Params, Expected), length(Args, Actual),
+    ( Expected =:= Actual -> true ; fragment_error(input_arity(Expected, Actual)) ),
+    maplist(check_argument, Params, Args).
+
+check_argument(param(Name, Type), Arg) :-
+    ( input_value(Type, Arg) -> true ; fragment_error(input_type(Name, Type)) ).
+
+input_value(i64, N) :-
+    integer(N), i64_min(Min), i64_max(Max), Min =< N, N =< Max.
+input_value(slice(i64), Items) :-
+    is_list(Items), maplist(input_value(i64), Items).
 
 bind_params([], [], Env, Env).
 bind_params([param(N, _)|Ps], [A|As], Env0, Env) :-
@@ -1165,6 +1185,7 @@ pat_name('_') --> [rw('_')].
 %  Which is requires or ensures(Result). A missing contract holds.
 %  Holds is true or false.
 eval_contract(Specs, fn(_, Params, Req, Ens, _), Args, Which, Holds) :-
+    check_arguments(Params, Args),
     (   Which == requires -> Text = Req, Extra = [], Bound = Params
     ;   Which = ensures(Result) -> Text = Ens, Extra = [result=Result], Bound = [param(result, local)|Params]
     ),
