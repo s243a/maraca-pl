@@ -1,0 +1,24 @@
+symbol "uwfactorial.Model.@{factorial}" ≤ ⊤
+
+"uwfactorial.Model.factorial.@unfolding" : "std.Nat.ℕ" → "std.Nat.ℕ"
+"uwfactorial.Model.factorial.@unfolding" = let "factorial.@elim" : "std.Nat.ℕ" → "std.Nat.ℕ" = elim "std.Nat.ℕ" {0} (λ x. "std.Nat.ℕ") ("std.Nat.suc" "std.Nat.zero") (λ n hn. "std.Nat.◌*◌" ("std.Nat.suc" n) hn) in λ x. "factorial.@elim" x
+
+sealed "uwfactorial.Model.factorial" : Sub ("std.Nat.ℕ" → "std.Nat.ℕ") [Υ "uwfactorial.Model.@{factorial}" ↦ "uwfactorial.Model.factorial.@unfolding"]
+
+"uwfactorial.Model.factorial.@unfolding.@clauses" : (n : "std.Nat.ℕ") → {0 : "Prim.Id" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial.@unfolding" ("std.Nat.suc" n)) ("std.Nat.◌*◌" ("std.Nat.suc" n) ("uwfactorial.Model.factorial.@unfolding" n))}
+"uwfactorial.Model.factorial.@unfolding.@clauses" = λ n. record {0 = "Prim.refl"}
+
+symbol "uwfactorial.Model.@{factorial_base}" ≤ Υ "uwfactorial.Model.@{factorial}"
+
+"uwfactorial.Model.factorial_base.@unfolding" : [Υ "uwfactorial.Model.@{factorial}"] → "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero") ("std.Nat.suc" "std.Nat.zero")
+"uwfactorial.Model.factorial_base.@unfolding" = λ [Υ "uwfactorial.Model.@{factorial}"]. "std.Path.refl" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero")
+
+sealed "uwfactorial.Model.factorial_base" : Sub ("std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero") ("std.Nat.suc" "std.Nat.zero")) [Υ "uwfactorial.Model.@{factorial_base}" ↦ "uwfactorial.Model.factorial_base.@unfolding" *]
+
+symbol "uwfactorial.Model.@{factorial_suc}" ≤ Υ "uwfactorial.Model.@{factorial}"
+
+"uwfactorial.Model.factorial_suc.@unfolding" : [Υ "uwfactorial.Model.@{factorial}"] → (n : "std.Nat.ℕ") → "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" ("std.Nat.suc" n)) ("std.Nat.◌*◌" ("std.Nat.suc" n) ("uwfactorial.Model.factorial" n))
+"uwfactorial.Model.factorial_suc.@unfolding" = λ [Υ "uwfactorial.Model.@{factorial}"]. λ n. "std.Path.refl" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" ("std.Nat.suc" n))
+
+sealed "uwfactorial.Model.factorial_suc" : Sub ((n : "std.Nat.ℕ") → "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" ("std.Nat.suc" n)) ("std.Nat.◌*◌" ("std.Nat.suc" n) ("uwfactorial.Model.factorial" n))) [Υ "uwfactorial.Model.@{factorial_suc}" ↦ "uwfactorial.Model.factorial_suc.@unfolding" *]
+

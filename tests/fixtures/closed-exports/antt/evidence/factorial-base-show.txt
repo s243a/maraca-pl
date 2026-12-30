@@ -1,0 +1,4 @@
+"uwfactorial.Model.factorial_base" : "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero") ("std.Nat.suc" "std.Nat.zero")
+-- it rests on 11 other items; items that took an answer from native code: 0; axioms: none
+"uwfactorial.Consumer.base_again" : "std.Path.◌≡◌" {0} "std.Nat.ℕ" ("uwfactorial.Model.factorial" "std.Nat.zero") ("std.Nat.suc" "std.Nat.zero")
+-- it rests on 14 other items; items that took an answer from native code: 0; axioms: none
