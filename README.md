@@ -324,6 +324,11 @@ swipl scripts/inspect_theorem.pl tests/fixtures/rattle-theorems/factorial/final_
 swipl -g run_tests -t halt tests/test_ground_theorems.pl
 ```
 
+A separate [source-only closed-export inventory](docs/closed-export-candidates.md)
+compares a pinned Rattle/AnTT base candidate with a pinned Lean base
+candidate using Python 3, needs no proof tool, and always reports
+`not shown`. The existing Prolog checks are unchanged.
+
 ## Later
 
 The [Rattle theorem import proposal](docs/rattle-theorem-imports.md)

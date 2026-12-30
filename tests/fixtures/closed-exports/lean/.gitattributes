@@ -1,0 +1,3 @@
+# Preserve exact bytes copied from the pinned UnifyWeaver repository.
+Pilot.lean -text
+lean-toolchain -text
