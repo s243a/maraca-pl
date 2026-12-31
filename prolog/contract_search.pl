@@ -45,7 +45,9 @@
 %     a tail of the wrong type for the return type is refused, and so is an
 %     `if` whose branches have different types, or with an operand of the
 %     wrong type, an unbound name or a literal outside i64 in either branch,
-%     taken or not. i64 arithmetic that overflows
+%     taken or not. All body expressions are checked for types, scope,
+%     and literal range before execution, including an empty loop or a
+%     short-circuited operand. i64 arithmetic that overflows
 %     panics, as Rattle's `+` on i64 does (panics_only_if not Fits 64).
 %     A run that takes more than 1000 loop iterations is inconclusive, not
 %     a counter-example: under the requires it stops the search with
@@ -502,6 +504,72 @@ tail_type([let(N, _, _)|Ss], Env, T) :- !, tail_type(Ss, [N-i64|Env], T).
 tail_type([let(N, _, Ty, _)|Ss], Env, T) :- !, tail_type(Ss, [N-Ty|Env], T).
 tail_type([_|Ss], Env, T) :- tail_type(Ss, Env, T).
 
+% The structural reader above also serves the symbolic rewrite matcher,
+% whose existing non-match diagnostics must be preserved. For a *concrete*
+% run, check the entire existing body fragment before execution: Rust/Rattle
+% checks types and names even in empty loops or short-circuited operands.
+% Do not evaluate arithmetic here; an untaken expression may overflow if run.
+check_body_before_run(Params, Body) :-
+    findall(N-T, member(param(N, T), Params), Types),
+    findall(mutability(N, imm), member(param(N, _), Params), Mutability),
+    append(Types, Mutability, Env),
+    static_stmts(Body, Env, TailType),
+    (   TailType == none -> fragment_error(no_tail_expression)
+    ;   memberchk(TailType, [i64, bool]) -> true
+    ;   fragment_error(return_type(TailType))
+    ).
+
+% Environments use first-name lookup just as the interpreter does, including
+% lexical shadowing. Bindings introduced in a loop body do not escape it.
+static_stmts([], _, none).
+static_stmts([tail(E)], Env, T) :- !, checked_expr_type(E, Env, T).
+static_stmts([S|Ss], Env0, T) :-
+    static_stmt(S, Env0, Env),
+    static_stmts(Ss, Env, T).
+
+static_stmt(let(N, M, E), Env, [N-i64, mutability(N, M)|Env]) :-
+    expect_expr_type(E, Env, i64, type_error(let(N))).
+static_stmt(let(N, M, bool, E), Env, [N-bool, mutability(N, M)|Env]) :-
+    expect_expr_type(E, Env, bool, type_error(let(N))).
+static_stmt(assign(N, Op, E), Env, Env) :-
+    static_name(N, Env, T),
+    (   memberchk(mutability(N, M), Env), M == mut -> true
+    ;   fragment_error(assign_to_immutable(N))
+    ),
+    (   Op == set -> expect_expr_type(E, Env, T, type_error(assign(N)))
+    ;   T == i64 -> expect_expr_type(E, Env, i64, non_integer_operands(Op))
+    ;   fragment_error(non_integer_operands(Op))
+    ).
+static_stmt(for(X, Xs, Body), Env, Env) :-
+    static_slice_loop(X, Xs, Body, Env).
+static_stmt(rev_for(X, Xs, Body), Env, Env) :-
+    static_slice_loop(X, Xs, Body, Env).
+static_stmt(range_for(X, Lo, Hi, Body), Env, Env) :-
+    expect_expr_type(Lo, Env, i64, range_bound_type),
+    expect_expr_type(Hi, Env, i64, range_bound_type),
+    static_loop_body(X, Body, Env).
+
+static_slice_loop(X, Xs, Body, Env) :-
+    static_name(Xs, Env, T),
+    ( T == slice(i64) -> true ; fragment_error(for_over_non_slice(Xs)) ),
+    static_loop_body(X, Body, Env).
+
+static_loop_body(X, Body, Env) :-
+    ( X == '_' -> Inner = Env ; Inner = [X-i64, mutability(X, imm)|Env] ),
+    static_stmts(Body, Inner, T),
+    ( T == none -> true ; fragment_error(tail_expression_in_loop) ).
+
+static_name(N, Env, T) :-
+    ( memberchk(N-T0, Env) -> T = T0 ; fragment_error(unbound(N)) ).
+
+checked_expr_type(E, Env, T) :-
+    forall(sub_expr(E, Sub), check_static(Sub, Env)),
+    expr_type(E, Env, T).
+
+expect_expr_type(E, Env, Want, Why) :-
+    checked_expr_type(E, Env, T),
+    ( T == Want -> true ; fragment_error(Why) ).
+
 expr_type(int(_), _, i64).
 expr_type(bool(_), _, bool).
 expr_type(var(N), Env, T) :- ( memberchk(N-T0, Env) -> T = T0 ; T = unknown ).
@@ -674,10 +742,11 @@ ws1 --> [C], { code_type(C, space) }, ws.
 %% Rattle fragment: running
 %% ============================================================
 
-%% run_function(+Fn, +Args, +Env0, -Outcome): returned(Int), panic(Why), or
+%% run_function(+Fn, +Args, +Env0, -Outcome): returned(IntOrBool), panic(Why), or
 %  no_result(Steps) when its loops take more than Steps iterations.
 run_function(fn(_, Params, _, _, Body), Args, Env0, Outcome) :-
     check_arguments(Params, Args),
+    check_body_before_run(Params, Body),
     bind_params(Params, Args, Env0, Env),
     loop_fuel(Fuel),
     b_setval(rattle_loop_fuel, Fuel),

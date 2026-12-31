@@ -1708,6 +1708,72 @@ test(unused_operator, [forall(member(Expr-Name, [
     Why = not_in_fragment(not_imported(Name)),
     assertion(R == Why), assertion(T == Why), assertion(S == source_skipped(Why)).
 
+% A well-typed body is a precondition of concrete sampling. Empty loops
+% and short-circuiting must not hide source type, scope or mutability errors.
+body_source(R, _, R) :- nb_setval(static_body_source_called, true).
+
+bad_body("fn f(n: i64) -> bool { false && 0 }", [0], false, non_bool_operand(and)).
+bad_body("fn f(n: i64) -> bool { false && missing }", [0], false, unbound(missing)).
+bad_body("fn f(n: i64) -> bool { false && 9223372036854775808 == 0 }", [0], false,
+         literal_outside_i64(9223372036854775808)).
+bad_body("fn f(n: i64) -> i64 { let b: bool = false && 0; 0 }", [0], 0, non_bool_operand(and)).
+bad_body("fn f(n: i64) -> i64 { for _ in 1..=0 { let x: i64 = true; } 0 }", [0], 0, type_error(let(x))).
+bad_body("fn f(items: &[i64]) -> i64 { for &x in items { let v: bool = x; } 0 }", [[]], 0, type_error(let(v))).
+bad_body("fn f(items: &[i64]) -> i64 { for &x in items.iter().rev() { let y: i64 = nope; } 0 }", [[]], 0, unbound(nope)).
+bad_body("fn f(items: &[i64]) -> i64 { for &x in items { x = 1; } 0 }", [[]], 0, assign_to_immutable(x)).
+bad_body("fn f(n: i64) -> i64 { for x in 1..=0 { n += x; } 0 }", [0], 0, assign_to_immutable(n)).
+bad_body("fn f(n: i64) -> i64 { let mut x: i64 = 0; for _ in 1..=0 { x = false; } x }", [0], 0, type_error(assign(x))).
+bad_body("fn f(n: i64) -> i64 { let mut b: bool = false; for _ in 1..=0 { b *= 2; } 0 }", [0], 0, non_integer_operands(mul)).
+bad_body("fn f(n: i64) -> i64 { for _ in 1..=0 { for _ in n { } } 0 }", [0], 0, for_over_non_slice(n)).
+bad_body("fn f(n: i64) -> i64 { for _ in 1..=0 { for _ in true..=1 { } } 0 }", [0], 0, range_bound_type).
+bad_body("fn f(n: i64) -> i64 { for _ in 1..=0 { let n: i64 = 9223372036854775808; } 0 }", [0], 0,
+         literal_outside_i64(9223372036854775808)).
+bad_body("fn f(n: i64) -> i64 { for _ in 1..=0 { 1 } 0 }", [0], 0, tail_expression_in_loop).
+% A loop's local name cannot be used after the loop, even if the outer
+% expression would not evaluate it. An inner immutable binding shadows mut.
+bad_body("fn f(n: i64) -> bool { for _ in 1..=0 { let b: bool = true; } false && b }", [0], false, unbound(b)).
+bad_body("fn f(n: i64) -> i64 { let mut x: i64 = 0; for x in 1..=0 { x = 1; } x }", [0], 0, assign_to_immutable(x)).
+
+test(static_body_refuses_skipped_source_errors,
+     [forall(bad_body(Rt,Args,Expected,Why)),
+      setup(nb_setval(static_body_source_called,false)),
+      cleanup(nb_delete(static_body_source_called)), nondet]) :-
+    classify_input(Rt, "", body_source(Expected), Args, Verdict),
+    assertion(Verdict == not_in_fragment(Why)),
+    nb_getval(static_body_source_called, Called), assertion(Called == false),
+    rt_function(Rt, Fn),
+    catch((run_function(Fn, Args, [], Out), Run = outcome(Out)), rattle_fragment(Run), true),
+    assertion(Run == not_in_fragment(Why)).
+
+% Valid, untaken arithmetic that would overflow is not a static type error.
+% Active overflow remains a dynamic counterexample, not a source refusal.
+valid_body("fn f(n: i64) -> bool { false && 9223372036854775807 + 1 == 0 }", [0], returned(false)).
+valid_body("fn f(n: i64) -> bool { true && 9223372036854775807 + 1 == 0 }", [0], panic(overflow(add))).
+valid_body("fn f(n: i64) -> i64 { for _ in 1..=0 { let x: i64 = 9223372036854775807 + 1; } 0 }", [0], returned(0)).
+valid_body("fn f(n: i64) -> i64 { for _ in 0..=0 { let x: i64 = 9223372036854775807 + 1; } 0 }", [0], panic(overflow(add))).
+valid_body("fn f(items: &[i64]) -> i64 { for &x in items { let v: i64 = 9223372036854775807 + x; } 0 }", [[]], returned(0)).
+valid_body("fn f(items: &[i64]) -> i64 { for &x in items { let v: i64 = 9223372036854775807 + x; } 0 }", [[1]], panic(overflow(add))).
+valid_body("fn f(items: &[i64]) -> i64 { let mut x: i64 = 0; for &y in items.iter().rev() { x += y; } x }", [[2,3]], returned(5)).
+valid_body("fn f(items: &[i64]) -> i64 { let mut x: i64 = 0; for &y in items { let mut x: i64 = y; x += 1; } x }", [[2,3]], returned(0)).
+valid_body("fn f(n: i64) -> bool { let mut b: bool = n == 0; for _ in 1..=1 { b = !b; } b }", [0], returned(false)).
+valid_body("fn f(n: i64) -> i64 { if n == 0 { 9223372036854775807 + 1 } else { 7 } }", [1], returned(7)).
+valid_body("fn f(n: i64) -> i64 { if n == 0 { 9223372036854775807 + 1 } else { 7 } }", [0], panic(overflow(add))).
+
+test(static_body_preserves_valid_execution,
+     [forall(valid_body(Rt,Args,Outcome)),
+      setup(nb_setval(static_body_source_called,false)),
+      cleanup(nb_delete(static_body_source_called)), nondet]) :-
+    rt_function(Rt, Fn),
+    run_function(Fn, Args, [], Actual), assertion(Actual == Outcome),
+    (   Outcome = returned(R)
+    ->  Expected = held(ok), Called = true
+    ;   Outcome = panic(Why), R = 0,
+        Expected = held(cex(panic_under_requires,Why)), Called = false
+    ),
+    classify_input(Rt, "", body_source(R), Args, Verdict),
+    assertion(Verdict == Expected),
+    nb_getval(static_body_source_called, DidCall), assertion(DidCall == Called).
+
 :- end_tests(rewrite_check).
 
 %% ============================================================
