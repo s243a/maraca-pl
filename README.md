@@ -175,6 +175,13 @@ Malformed invocations give `not_in_fragment(input_arguments)`,
 `eval_contract/5` APIs throw the corresponding `rattle_fragment` refusal.
 This only validates concrete Rattle input values, not AnTT proof types.
 
+Before sampling, the supported Rattle body is checked for expression types,
+name scope, assignment mutability and i64 literal bounds, including empty
+loops and short-circuited operands. A source type error is not a successful
+sample (nor a dynamic overflow). For example, `false && 0` is refused, but
+`false && (9223372036854775807 + 1 == 0)` returns false without overflowing.
+This is a fragment check, not a full Rattle/Rust type checker or proof.
+
 ### Names in the checked fragment
 
 The rewrite reader and contract search check names in every specs equation,
