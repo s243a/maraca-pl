@@ -165,6 +165,16 @@ The Prolog API `contract_search(Rt, Specs, Options, source_skipped(Report))`
 in `prolog/contract_search.pl` runs the search alone. The existing
 `contract_search/5` also compares with a supplied source predicate.
 
+The single-input API `classify_input/5` (or `/6` with options) requires a
+proper argument list of the declared arity, with concrete signed i64 values
+for i64 parameters and proper lists of i64 values for slice parameters.
+Malformed invocations give `not_in_fragment(input_arguments)`,
+`not_in_fragment(input_arity(Expected, Actual))` or
+`not_in_fragment(input_type(Name, Type))`, rather than a verdict about
+`requires` or arithmetic overflow. The lower-level `run_function/4` and
+`eval_contract/5` APIs throw the corresponding `rattle_fragment` refusal.
+This only validates concrete Rattle input values, not AnTT proof types.
+
 ### Names in the checked fragment
 
 The rewrite reader and contract search check names in every specs equation,
