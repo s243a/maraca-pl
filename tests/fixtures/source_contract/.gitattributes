@@ -1,0 +1,4 @@
+# The bridge checks exact octets, independent of checkout autocrlf.
+sum_to.pl text eol=lf
+sum_to.contract text eol=lf
+sum_to.rt text eol=lf

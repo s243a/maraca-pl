@@ -1,0 +1,12 @@
+// Hand-written Maraca sampling fixture, not generated or proved by Rattle.
+#[partial]
+pub fn sum_to_sample(n: i64) -> i64
+    requires { (pos 0 ≤ℤ n) × (n ≤ℤ pos 256) }
+    ensures { (pos 2 *ℤ result) ≡ (n *ℤ (n +ℤ pos 1)) }
+{
+    let mut acc: i64 = 0;
+    for i in 1..=n {
+        acc += i;
+    }
+    acc
+}
