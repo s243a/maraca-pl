@@ -2,3 +2,7 @@
 sum_to.pl text eol=lf
 sum_to.contract text eol=lf
 sum_to.rt text eol=lf
+
+sum_squares_to.pl text eol=lf
+sum_squares_to.contract text eol=lf
+sum_squares_to.rt text eol=lf

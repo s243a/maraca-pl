@@ -363,27 +363,34 @@ expansion once generated code calls macros.
 Apache License 2.0, the same as Rattle, whose grammar spec this ports. See
 [NOTICE](NOTICE) for what comes from Rattle.
 
-### Opt-in shared source-contract sample (sum_to only)
+### Opt-in shared source-contract samples (sum_to and sum_squares_to)
 
 `prolog/source_contract_sample.pl` is an isolated **concrete sampling**
 bridge to UnifyWeaver's shared source-contract v1 pilot (#4747). It
-accepts the single canonical `sum_to_pilot:sum_to/2` identity and the
-`ground Nat -> fresh Nat`, `one_answer` request with mathematical
-postcondition `2 * S = N * (N + 1)`. It is intentionally narrower
+accepts two exact identities, `sum_to_pilot:sum_to/2` and
+`sum_squares_to_pilot:sum_squares_to/2`, both with
+`ground Nat -> fresh Nat`, `one_answer` requests. Their mathematical
+postconditions are `2 * S = N * (N + 1)` and
+`6 * S = N * (N + 1) * (2 * N + 1)` respectively. Each pins its
+own source, metadata and target bytes; the two sets cannot be mixed. It is intentionally narrower
 than the upstream validator: rewording an equivalent source or metadata
 and rebinding its declared digest is refused. There is no cross-repo
 runtime dependency, inference, automatic target dispatch, or new trusted
 admission path.
 
-The fixtures in `tests/fixtures/source_contract/` copy the exact
-source/metadata bytes from [UnifyWeaver a42f6b8e](https://github.com/s243a/UnifyWeaver/tree/a42f6b8ee15b86eda696a2bfa838001839c797f5/tests/source_contracts/fixtures)
+The original triangular fixtures in `tests/fixtures/source_contract/` copy
+the exact source/metadata bytes from [UnifyWeaver a42f6b8e](https://github.com/s243a/UnifyWeaver/tree/a42f6b8ee15b86eda696a2bfa838001839c797f5/tests/source_contracts/fixtures)
 (source Git blob `a0db8594427a903352198e00247728554478e37e`,
-metadata Git blob `172a9f83bdd6f0966fb926cb61cb9e13eaec06fb`). The third
-fixture is a **hand-written** Rattle-shaped range loop for Maraca's
-interpreter, not generated target code and not a Rattle proof. Its
+metadata Git blob `172a9f83bdd6f0966fb926cb61cb9e13eaec06fb`). The two square-sum source and metadata fixtures match the separate
+UnifyWeaver second-case candidate (exact hashes below). Both
+`*.rt` fixtures are **hand-written** Rattle-shaped range loops for
+Maraca's interpreter, not generated target code or Rattle proofs. Their
 explicit sampling domain is 0 through 256 inclusive, independent of the
-unbounded Nat contract. The loop has at most 256 iterations and its
-maximum nonnegative accumulator is 32896, within signed i64.
+unbounded Nat contracts. Each loop has at most 256 iterations. At 256
+the triangular accumulator is 32896 and the square-sum accumulator is
+5625216; the square-sum contract's intermediate product is at most
+33751296, within signed i64 on this bounded domain. This arithmetic
+observation is not a native target safety certification.
 
 From the repository root (SWI-Prolog):
 
@@ -409,13 +416,16 @@ over-budget byte lists, non-Nat inputs and inputs above 256 throw
 Source and metadata are never parsed, consulted or executed by the
 bridge. No client-supplied candidate record is accepted as authority.
 
-The three byte SHA-256 pins (literal UTF-8/LF bytes) are:
+The six byte SHA-256 pins (literal UTF-8/LF bytes) are:
 
 | Fixture | SHA-256 |
 | --- | --- |
 | `sum_to.pl` | `c83a5ddfabf11516977020fc2902ceda85182bf6378920388cc2090d845d583b` |
 | `sum_to.contract` | `dfb23ec2f23854085db4a515bb82d7cfb9aa993cc4d9ac4049333cc2824c43c4` |
 | `sum_to.rt` | `962eea9c6096166d0be231db841b0ae0a163514b4e873aa56b9779c8a18f2573` |
+| `sum_squares_to.pl` | `b5f7f23f1991a9ce068e22a4a95884558979e01a0a5a48d1c9a198f128df9349` |
+| `sum_squares_to.contract` | `3dd9f0cd820f6dc1f46c4806f41bdfdf81da99aa21f77fa5bf88bdc4e3b75246` |
+| `sum_squares_to.rt` | `40bdb28a0f830b8d5c18838a95bbbd84b5873f902281649846874ccb67735049` |
 
 Run the standalone checks (not wired into CI by this slice):
 
@@ -423,9 +433,10 @@ Run the standalone checks (not wired into CI by this slice):
 swipl --on-error=halt -g run_tests -t halt tests/test_source_contract_sample.pl
 ```
 
-They enumerate all 257 admitted inputs against the pinned source fixture
-(in a test-only module), the separate recurrence, the closed form, and
-Maraca. They also check hash/identity/mode/scope/formula changes, hidden
+They enumerate all 257 admitted inputs for each identity (514 cases)
+against its pinned source fixture (in a test-only module), the separate
+recurrence, the closed form, and Maraca. They also refuse cross-model
+substitution of every pin and logical identity. They also check hash/identity/mode/scope/formula changes, hidden
 directives, bounded byte traversal and fresh output handling, and
 deliberately incorrect target bodies/contracts through the private
 sampling mechanics. The evidence says only that this interpreter, this
