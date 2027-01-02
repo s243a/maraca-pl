@@ -179,4 +179,109 @@ test(target_panic_refused_not_success) :-
     string_codes(WrongText,Wrong),rt_function(WrongText,Fn),
     refusal(source_contract_sample:sample_function(Fn,2,_,_),target_did_not_return).
 
+
+% Second shared case: exact identity and tuple pinning, not a generic
+% source-to-target proof adapter.
+square_fixture(S,M,T) :-
+    read_file_to_codes('tests/fixtures/source_contract/sum_squares_to.pl',S,[type(binary)]),
+    read_file_to_codes('tests/fixtures/source_contract/sum_squares_to.contract',M,[type(binary)]),
+    read_file_to_codes('tests/fixtures/source_contract/sum_squares_to.rt',T,[type(binary)]).
+square_sample(S,M,T,Args,R) :-
+    sample_shared_contract(sum_squares_to_pilot,sum_squares_to/2,S,M,T,Args,R).
+
+square_expected(N,V,maraca_contract_sample(v1,
+    source(logical_module(sum_squares_to_pilot),sum_squares_to/2,
+           sha256(b5f7f23f1991a9ce068e22a4a95884558979e01a0a5a48d1c9a198f128df9349)),
+    metadata_hash(sha256('3dd9f0cd820f6dc1f46c4806f41bdfdf81da99aa21f77fa5bf88bdc4e3b75246')),
+    target_hash(sha256('40bdb28a0f830b8d5c18838a95bbbd84b5873f902281649846874ccb67735049')),
+    input(N),model_output(V),interpreter_output(V),
+    proposition_holds(true),evidence(finite_interpreter_only),
+    status(source_proof(not_proved),lowering_proof(not_proved),
+           target_safety(not_checked),admission(not_admitted)))).
+
+test(square_exact_sample_once) :-
+    square_fixture(S,M,T), square_expected(5,55,E),
+    findall(R,square_sample(S,M,T,[5,_],R),Answers),
+    assertion(Answers == [E]),
+    square_sample(S,M,T,[5,Slot],R), assertion(R == E), assertion(var(Slot)).
+
+test(square_all_257_inputs_against_pinned_source) :-
+    square_fixture(S,M,T), digest(S,H),
+    assertion(H == b5f7f23f1991a9ce068e22a4a95884558979e01a0a5a48d1c9a198f128df9349),
+    Path = 'tests/fixtures/source_contract/sum_squares_to.pl',
+    setup_call_cleanup(
+        square_sample_oracle:load_files(Path,[silent(true)]),
+        forall(between(0,256,N),
+            ( square_sample(S,M,T,[N,V],R), assertion(var(V)),
+              Closed is N*(N+1)*(2*N+1)//6,
+              square_expected(N,Closed,E), assertion(R == E),
+              findall(A,square_sample_oracle:sum_squares_to(N,A),As),
+              assertion(As == [Closed]) )),
+        unload_file(Path)).
+
+test(square_source_not_installed_by_adapter) :-
+    square_fixture(S,M,T), square_sample(S,M,T,[0,_],_),
+    assertion(\+ current_predicate(source_contract_sample:sum_squares_to/2)),
+    assertion(\+ current_predicate(sum_squares_to_pilot:sum_squares_to/2)),
+    assertion(\+ current_predicate(source_contract_sample:proof_contract/5)).
+
+test(square_cross_model_substitutions_and_identity) :-
+    fixture(S,M,T), square_fixture(Q,U,W),
+    refusal(square_sample(S,U,W,[2,Slot],R),pinned_bytes_mismatch(source)),
+    refusal(square_sample(Q,M,W,[2,Slot],R),pinned_bytes_mismatch(metadata)),
+    refusal(square_sample(Q,U,T,[2,Slot],R),pinned_bytes_mismatch(target)),
+    refusal(sample(Q,M,T,[2,Slot],R),pinned_bytes_mismatch(source)),
+    refusal(sample(S,U,T,[2,Slot],R),pinned_bytes_mismatch(metadata)),
+    refusal(sample(S,M,W,[2,Slot],R),pinned_bytes_mismatch(target)),
+    refusal(sample_shared_contract(sum_squares_to_pilot,sum_to/2,Q,U,W,[2,Slot],R),unsupported_predicate),
+    refusal(sample_shared_contract(sum_to_pilot,sum_squares_to/2,Q,U,W,[2,Slot],R),unsupported_predicate),
+    refusal(sample_shared_contract(Module,sum_squares_to/2,Q,U,W,[2,Slot],R),unsupported_logical_module),
+    refusal(sample_shared_contract(sum_squares_to_pilot,PI,Q,U,W,[2,Slot],R),unsupported_predicate),
+    assertion(var(Module)), assertion(var(PI)), assertion(var(Slot)), assertion(var(R)).
+
+test(square_mutated_source_even_rehashed_refused) :-
+    square_fixture(S,M,T),
+    replace(S,"N * N + S1","N + S1",Wrong), digest(Wrong,H),atom_string(H,NewHash),
+    replace(M,"b5f7f23f1991a9ce068e22a4a95884558979e01a0a5a48d1c9a198f128df9349",NewHash,Rebound),
+    refusal(square_sample(Wrong,Rebound,T,[5,X],R),pinned_bytes_mismatch(source)),
+    assertion(var(X)), assertion(var(R)).
+
+test(square_contract_and_target_mutation_refused) :-
+    square_fixture(S,M,T),
+    forall(member(Old-New,["mul(6,output(2))"-"mul(2,output(2))",
+                           "out(fresh,nat)"-"out(ground,nat)",
+                           "scope(one_answer)"-"scope(total)"]),
+           (replace(M,Old,New,Bad),refusal(square_sample(S,Bad,T,[5,X],R),pinned_bytes_mismatch(metadata)))),
+    append(T,[32],Mutated),
+    refusal(square_sample(S,M,Mutated,[2,X],R),pinned_bytes_mismatch(target)),
+    assertion(var(X)), assertion(var(R)).
+
+test(square_invalid_call_and_byte_limits) :-
+    square_fixture(S,M,T),
+    refusal(square_sample(S,M,T,[257,X],R),model_sample_budget),
+    refusal(square_sample(S,M,T,[1.0,X],R),unsupported_call_input),
+    refusal(square_sample(S,M,T,[5,X],X),unsupported_call_output),
+    refusal(square_sample([32|Tail],M,T,[2,X],R),bytes_must_be_ground_list(source)),
+    Cycle=[32|Cycle],
+    refusal(square_sample(S,Cycle,T,[2,X],R),bytes_too_large_or_cyclic(metadata)),
+    assertion(var(X)), assertion(var(R)), assertion(var(Tail)).
+
+% Deliberate private-mechanism mutations, never passed by the public pins.
+square_mutation(Old,New,Fn) :-
+    square_fixture(_,_,T),target_text(T,Text),string_codes(Text,Codes),
+    replace(Codes,Old,New,Wrong),string_codes(WrongText,Wrong),rt_function(WrongText,Fn).
+
+test(square_wrong_target_body_detected) :-
+    square_mutation("acc += i * i;","acc += i;",Fn),
+    refusal(source_contract_sample:sample_function(sum_squares_to_nat_v1,Fn,5,_,_),model_output_mismatch).
+test(square_wrong_target_ensures_detected) :-
+    square_mutation("pos 6 *ℤ result","pos 2 *ℤ result",Fn),
+    refusal(source_contract_sample:sample_function(sum_squares_to_nat_v1,Fn,5,_,_),target_ensures_failed).
+test(square_wrong_target_requires_detected) :-
+    square_mutation("n ≤ℤ pos 256","n ≤ℤ pos 1",Fn),
+    refusal(source_contract_sample:sample_function(sum_squares_to_nat_v1,Fn,5,_,_),target_requires_failed).
+test(square_target_panic_refused) :-
+    square_mutation("acc += i * i;","acc += 9223372036854775807;",Fn),
+    refusal(source_contract_sample:sample_function(sum_squares_to_nat_v1,Fn,2,_,_),target_did_not_return).
+
 :- end_tests(source_contract_sample).
